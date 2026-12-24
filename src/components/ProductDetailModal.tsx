@@ -247,7 +247,7 @@ export function ProductDetailModal({
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                {product.sizes.map((size) => {
+                {(product.sizes || ['Free Size']).map((size) => {
                   const active = selectedSize === size;
                   return (
                     <button

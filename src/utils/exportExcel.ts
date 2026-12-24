@@ -34,7 +34,8 @@ function buildOrderRows(
 ) {
   return orders.map((o) => {
     const fin = financials[o.id];
-    const estCost = o.items.reduce(
+    const itemsList = Array.isArray(o.items) ? o.items : [];
+    const estCost = itemsList.reduce(
       (cs, item) => cs + (costs[item.productId]?.costPrice ?? 0) * item.quantity,
       0
     );
@@ -52,7 +53,7 @@ function buildOrderRows(
       State: safe(o.state),
       'PIN Code': safe(o.pincode),
       Items: safe(
-        o.items
+        itemsList
           .map((i) => `${i.name} (${i.size}) x${i.quantity}`)
           .join(' | ')
       ),
@@ -76,6 +77,7 @@ function buildOrderRows(
 function buildProductRows(products: Product[], costs: Record<string, ProductCost>) {
   return products.map((p) => {
     const cost = costs[p.id]?.costPrice ?? 0;
+    const sizesList = Array.isArray(p.sizes) ? p.sizes : [];
     return {
       SKU: safe(p.sku),
       Name: safe(p.name),
@@ -85,7 +87,7 @@ function buildProductRows(products: Product[], costs: Record<string, ProductCost
       'Private Cost (₹)': cost,
       'Profit Per Unit (₹)': p.price - cost,
       Stock: p.stock,
-      Sizes: safe(p.sizes.join(', ')),
+      Sizes: safe(sizesList.join(', ')),
       Fabric: safe(p.fabric),
       Color: safe(p.color),
       Status: p.active ? 'Live' : 'Hidden',

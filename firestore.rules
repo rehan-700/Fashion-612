@@ -345,7 +345,16 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'address', 'city', 'state', 'pincode', 'termsAccepted', 'termsAcceptedAt', 'updatedAt']);
+        && (
+          (
+            existing().get('termsAccepted', false) == true
+            && incoming().termsAccepted == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'address', 'city', 'state', 'pincode', 'updatedAt'])
+          ) || (
+            existing().get('termsAccepted', false) != true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'address', 'city', 'state', 'pincode', 'termsAccepted', 'termsAcceptedAt', 'updatedAt'])
+          )
+        );
       allow delete: if isAdmin() && isValidId(userId);
 
       match /wishlist/{productId} {

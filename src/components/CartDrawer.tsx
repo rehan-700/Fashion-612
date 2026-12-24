@@ -198,7 +198,7 @@ export function CartDrawer({
       setFormError('Please enter a valid 6-digit Indian PIN code.');
       return;
     }
-    if (!termsAccepted) {
+    if (!profile?.termsAccepted && !termsAccepted) {
       setFormError(
         'Please tick the Terms & Conditions checkbox confirming your details are shared only for your order.'
       );
@@ -260,6 +260,8 @@ export function CartDrawer({
         state: stateName,
         pincode: pincode.trim(),
         termsAccepted: true,
+        termsAcceptedAt: profile?.termsAcceptedAt || new Date(),
+        createdAt: profile?.createdAt,
       });
 
       const created: Order = {
@@ -720,43 +722,71 @@ export function CartDrawer({
                   </div>
                 )}
 
-                {/* Mandatory Privacy Terms & Conditions Checkbox */}
-                <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#111111]">
-                      {siteTexts.termsTitle}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowTermsDetail((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
-                    >
-                      <span>{showTermsDetail ? 'Hide' : 'Read Terms'}</span>
-                      {showTermsDetail ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-
-                  {showTermsDetail && (
-                    <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-44 overflow-y-auto">
-                      {siteTexts.termsBody}
+                {/* Privacy Terms & Conditions (locked once accepted) */}
+                {profile?.termsAccepted ? (
+                  <div className="bg-[#2D6A4F]/5 border border-[#2D6A4F]/25 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2D6A4F]">
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                        <span>Terms &amp; Conditions Accepted</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowTermsDetail((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
+                      >
+                        <span>{showTermsDetail ? 'Hide' : 'View Terms'}</span>
+                        {showTermsDetail ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
                     </div>
-                  )}
+                    {showTermsDetail && (
+                      <div className="bg-white border border-[#E6E2DA] p-2.5 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-40 overflow-y-auto">
+                        {siteTexts.termsBody}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#111111]">
+                        {siteTexts.termsTitle}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowTermsDetail((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
+                      >
+                        <span>{showTermsDetail ? 'Hide' : 'Read Terms'}</span>
+                        {showTermsDetail ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
 
-                  <label className="flex items-start gap-2.5 text-[11px] text-[#3B3630] leading-relaxed cursor-pointer">
-                    <input
-                      id="co-terms"
-                      type="checkbox"
-                      checked={termsAccepted}
-                      onChange={(e) => setTermsAccepted(e.target.checked)}
-                      className="mt-0.5 accent-black shrink-0"
-                    />
-                    <span>{siteTexts.termsCheckboxLabel}</span>
-                  </label>
-                </div>
+                    {showTermsDetail && (
+                      <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-44 overflow-y-auto">
+                        {siteTexts.termsBody}
+                      </div>
+                    )}
+
+                    <label className="flex items-start gap-2.5 text-[11px] text-[#3B3630] leading-relaxed cursor-pointer">
+                      <input
+                        id="co-terms"
+                        type="checkbox"
+                        checked={termsAccepted}
+                        onChange={(e) => setTermsAccepted(e.target.checked)}
+                        className="mt-0.5 accent-black shrink-0"
+                      />
+                      <span>{siteTexts.termsCheckboxLabel}</span>
+                    </label>
+                  </div>
+                )}
 
                 {formError && (
                   <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">

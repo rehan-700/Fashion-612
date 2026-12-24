@@ -16,8 +16,8 @@ export function Footer({
   onNavigate,
   onSelectCategory,
 }: FooterProps) {
-  const waDigits = config.whatsappNumber.replace(/\D/g, '') || '919876543210';
-  const igClean = config.instagramHandle.replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '') || 'fashion612.in';
+  const waDigits = (config.whatsappNumber || '').replace(/\D/g, '') || '919876543210';
+  const igClean = (config.instagramHandle || '').replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '') || 'fashion612.in';
 
   return (
     <footer className="bg-black text-white border-t border-white/10">

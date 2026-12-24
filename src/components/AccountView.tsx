@@ -178,7 +178,7 @@ export function AccountView({
       setProfileMsg({ kind: 'err', text: 'Please enter a valid 6-digit Indian PIN code.' });
       return;
     }
-    if (!termsAccepted) {
+    if (!profile?.termsAccepted && !termsAccepted) {
       setProfileMsg({
         kind: 'err',
         text: 'Please tick the Terms & Conditions checkbox to confirm how your details are used.',
@@ -208,10 +208,14 @@ export function AccountView({
         state: stateName,
         pincode: pincode.trim(),
         termsAccepted: true,
+        termsAcceptedAt: profile?.termsAcceptedAt || new Date(),
+        createdAt: profile?.createdAt,
       });
       setProfileMsg({
         kind: 'ok',
-        text: 'Delivery details and privacy consent saved securely.',
+        text: profile?.termsAccepted
+          ? 'Your name, mobile number, and delivery address have been updated.'
+          : 'Delivery details and privacy consent saved securely.',
       });
     } catch {
       setProfileMsg({ kind: 'err', text: 'Could not save changes. Please try again.' });
@@ -444,7 +448,7 @@ export function AccountView({
                     )}
 
                     <ul className="divide-y divide-[#E6E2DA]/70 mt-4">
-                      {order.items.map((item, idx) => (
+                      {(order.items || []).map((item, idx) => (
                         <li
                           key={`${item.productId}-${item.size}-${idx}`}
                           className="py-3 flex items-center gap-3.5"
@@ -519,7 +523,11 @@ export function AccountView({
             </h2>
             <p className="text-xs text-[#5C564E] mt-1 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#A68232] shrink-0" />
-              <span>Private — shared only with Fashion 612 admins for your orders.</span>
+              <span>
+                {profile?.termsAccepted
+                  ? 'You can update only your name, mobile number, and delivery address.'
+                  : 'Private — shared only with Fashion 612 admins for your orders.'}
+              </span>
             </p>
           </div>
 
@@ -614,42 +622,73 @@ export function AccountView({
             </select>
           </div>
 
-          {/* Mandatory Privacy Terms & Conditions */}
-          <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#111111]">
-                {siteTexts.termsTitle}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowTermsDetail((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
-              >
-                <span>{showTermsDetail ? 'Hide Details' : 'Read Full Terms'}</span>
-                {showTermsDetail ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
-
-            {showTermsDetail && (
-              <div className="bg-white border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto">
-                {siteTexts.termsBody}
+          {/* Terms & Conditions (Locked read-only once accepted) */}
+          {profile?.termsAccepted ? (
+            <div className="bg-[#2D6A4F]/5 border border-[#2D6A4F]/25 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2D6A4F]">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Terms &amp; Conditions Accepted</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTermsDetail((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
+                >
+                  <span>{showTermsDetail ? 'Hide Terms' : 'View Terms'}</span>
+                  {showTermsDetail ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
-            )}
+              <p className="text-[11px] text-[#5C564E] leading-relaxed">
+                Consent recorded{profile.termsAcceptedAt ? ` on ${formatOrderDate(profile.termsAcceptedAt)}` : ''} and locked. Only your name, mobile number, and delivery address can be updated.
+              </p>
+              {showTermsDetail && (
+                <div className="bg-white border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto">
+                  {siteTexts.termsBody}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#111111]">
+                  {siteTexts.termsTitle}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTermsDetail((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
+                >
+                  <span>{showTermsDetail ? 'Hide Details' : 'Read Full Terms'}</span>
+                  {showTermsDetail ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
 
-            <label className="flex items-start gap-2.5 text-xs text-[#3B3630] leading-relaxed cursor-pointer">
-              <input
-                type="checkbox"
-                checked={termsAccepted}
-                onChange={(e) => setTermsAccepted(e.target.checked)}
-                className="mt-0.5 accent-black shrink-0"
-              />
-              <span>{siteTexts.termsCheckboxLabel}</span>
-            </label>
-          </div>
+              {showTermsDetail && (
+                <div className="bg-white border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto">
+                  {siteTexts.termsBody}
+                </div>
+              )}
+
+              <label className="flex items-start gap-2.5 text-xs text-[#3B3630] leading-relaxed cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={termsAccepted}
+                  onChange={(e) => setTermsAccepted(e.target.checked)}
+                  className="mt-0.5 accent-black shrink-0"
+                />
+                <span>{siteTexts.termsCheckboxLabel}</span>
+              </label>
+            </div>
+          )}
 
           {profileMsg && (
             <p
@@ -667,7 +706,11 @@ export function AccountView({
             disabled={savingProfile}
             className="px-6 py-2.5 bg-black text-white text-sm font-medium hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
           >
-            {savingProfile ? 'Saving...' : 'Save Details & Accept Terms'}
+            {savingProfile
+              ? 'Saving...'
+              : profile?.termsAccepted
+              ? 'Update Name, Mobile & Address'
+              : 'Save Details & Accept Terms'}
           </button>
         </form>
       )}

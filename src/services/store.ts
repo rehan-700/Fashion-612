@@ -95,7 +95,7 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'public'));
     if (snap.exists()) {
-      return snap.data() as StorePublicConfig;
+      return { ...DEFAULT_STORE_CONFIG, ...(snap.data() as Partial<StorePublicConfig>) };
     }
     return DEFAULT_STORE_CONFIG;
   } catch {
@@ -447,12 +447,14 @@ export async function upsertUserProfile(
   const ref = doc(db, 'users', user.uid);
   try {
     const snap = await getDoc(ref);
-    const termsFields =
-      details.termsAccepted === true
-        ? { termsAccepted: true, termsAcceptedAt: serverTimestamp() }
-        : details.termsAccepted === false
-        ? { termsAccepted: false }
-        : {};
+    const alreadyAccepted = snap.exists() && snap.data()?.termsAccepted === true;
+    const termsFields = alreadyAccepted
+      ? {}
+      : details.termsAccepted === true
+      ? { termsAccepted: true, termsAcceptedAt: serverTimestamp() }
+      : details.termsAccepted === false
+      ? { termsAccepted: false }
+      : {};
     if (!snap.exists()) {
       await setDoc(ref, {
         userId: user.uid,
@@ -781,10 +783,29 @@ export async function deletePartnerInvite(inviteId: string): Promise<void> {
 
 export function getMillis(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'number') return ts;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (ts instanceof Date) {
+    const t = ts.getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = obj.toMillis();
+        if (typeof ms === 'number' && Number.isFinite(ms)) return ms;
+      } catch {
+        // Fall back to plain seconds/nanoseconds fields below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const ns = typeof obj.nanoseconds === 'number' && Number.isFinite(obj.nanoseconds) ? obj.nanoseconds : 0;
+      return obj.seconds * 1000 + Math.floor(ns / 1e6);
+    }
   }
   return 0;
 }
@@ -792,9 +813,13 @@ export function getMillis(ts: unknown): number {
 export function formatOrderDate(ts: unknown): string {
   const ms = getMillis(ts);
   if (!ms) return 'Just now';
-  return new Date(ms).toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
+  try {
+    return new Date(ms).toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return 'Just now';
+  }
 }

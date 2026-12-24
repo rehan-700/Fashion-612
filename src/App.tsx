@@ -57,6 +57,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { LoginView } from './components/LoginView';
 import { AccountView } from './components/AccountView';
 import { AdminView } from './components/AdminView';
+import { AuthOnboardingGate } from './components/AuthOnboardingGate';
 
 const CART_STORAGE_KEY = 'fashion612_cart_v1';
 const WISHLIST_STORAGE_KEY = 'fashion612_wishlist_v1';
@@ -86,6 +87,7 @@ function FashionStoreApp() {
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileReady, setProfileReady] = useState(false);
 
   const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(DEFAULT_STORE_CONFIG);
   const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(DEFAULT_SITE_TEXTS);
@@ -182,6 +184,7 @@ function FashionStoreApp() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        setProfileReady(false);
         try {
           const [adminFlag, userProf, cloudWishlist] = await Promise.all([
             checkAndClaimAdmin(nextUser),
@@ -195,10 +198,14 @@ function FashionStoreApp() {
           }
         } catch {
           setIsAdmin(false);
+          setProfile(null);
+        } finally {
+          setProfileReady(true);
         }
       } else {
         setIsAdmin(false);
         setProfile(null);
+        setProfileReady(true);
       }
     });
     return unsub;
@@ -332,6 +339,7 @@ function FashionStoreApp() {
         ]);
         setIsAdmin(adminFlag);
         setProfile(userProf);
+        setProfileReady(true);
         const incomplete =
           !userProf?.phone ||
           !userProf?.address ||
@@ -490,9 +498,9 @@ function FashionStoreApp() {
       if (activeCategory !== 'All' && p.category !== activeCategory) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q) ||
         (p.fabric || '').toLowerCase().includes(q) ||
         (p.color || '').toLowerCase().includes(q)
       );
@@ -1118,6 +1126,23 @@ function FashionStoreApp() {
           showToast('Order placed! View status in My Orders.');
         }}
         onViewOrders={() => openAccountTab('orders')}
+      />
+
+      <AuthOnboardingGate
+        authReady={authReady}
+        user={user}
+        profile={profile}
+        profileReady={profileReady}
+        siteTexts={siteTexts}
+        externalError={redirectAuthError}
+        onSignInGoogle={handleSignInGoogle}
+        onSignInRedirect={handleSignInRedirect}
+        onSignOut={handleSignOut}
+        onCompleted={(updated) => {
+          setProfile(updated);
+          setProfileReady(true);
+          showToast('Welcome to Fashion 612!');
+        }}
       />
     </div>
   );
