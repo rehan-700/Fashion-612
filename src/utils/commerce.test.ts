@@ -8,9 +8,12 @@ import {
   calculatePartnerSplit,
   emailToInviteId,
   formatINR,
+  generateOrderNumber,
+  isSafeImageUrl,
   isValidIndianPhone,
   isValidIndianPincode,
   normalizePhoneDigits,
+  sanitizeSpreadsheetCell,
 } from './commerce';
 import { CartItem, Coupon } from '../types';
 
@@ -154,4 +157,29 @@ test('buildWhatsAppOrderUrl encodes brand, order ID, and never mentions external
   assert.ok(decodeURIComponent(url).includes('Fashion 612'));
   assert.ok(decodeURIComponent(url).includes('F612-2026-1042'));
   assert.ok(!decodeURIComponent(url).toLowerCase().includes('meesho'));
+});
+
+test('isSafeImageUrl blocks javascript, data, and protocol-relative URLs', () => {
+  assert.equal(isSafeImageUrl('https://example.com/photo.jpg'), true);
+  assert.equal(isSafeImageUrl('/src/assets/images/item.jpg'), true);
+  assert.equal(isSafeImageUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeImageUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeImageUrl('//evil.com/x.png'), false);
+  assert.equal(isSafeImageUrl(''), false);
+});
+
+test('sanitizeSpreadsheetCell neutralizes formula injection prefixes', () => {
+  assert.equal(sanitizeSpreadsheetCell('=CMD|"/C calc"!A0'), "'=CMD|\"/C calc\"!A0");
+  assert.equal(sanitizeSpreadsheetCell('+1+1'), "'+1+1");
+  assert.equal(sanitizeSpreadsheetCell('-100'), "'-100");
+  assert.equal(sanitizeSpreadsheetCell('@SUM(A1:A2)'), "'@SUM(A1:A2)");
+  assert.equal(sanitizeSpreadsheetCell('Priya Nair'), 'Priya Nair');
+  assert.equal(sanitizeSpreadsheetCell(''), '');
+});
+
+test('generateOrderNumber emits collision-resistant Fashion 612 IDs', () => {
+  const id1 = generateOrderNumber(new Date('2026-06-01'));
+  const id2 = generateOrderNumber(new Date('2026-06-01'));
+  assert.match(id1, /^F612-2026-[A-HJ-NP-Z2-9]{6}$/);
+  assert.notEqual(id1, id2);
 });

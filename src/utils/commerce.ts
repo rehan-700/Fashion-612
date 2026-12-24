@@ -101,10 +101,42 @@ export function emailToInviteId(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 100);
 }
 
+export function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeSpreadsheetCell(value: string): string {
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 export function generateOrderNumber(now: Date = new Date()): string {
   const year = now.getFullYear();
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  return `F612-${year}-${rand}`;
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i += 1) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    for (let i = 0; i < 6; i += 1) {
+      suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+  }
+  return `F612-${year}-${suffix}`;
 }
 
 export function calculatePartnerSplit(

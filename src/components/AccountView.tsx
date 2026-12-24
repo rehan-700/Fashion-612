@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   LogOut,
@@ -47,6 +48,7 @@ interface AccountViewProps {
   ordersRefreshKey?: number;
   needsOnboarding?: boolean;
   onTabChange?: (tab: 'orders' | 'wishlist' | 'profile') => void;
+  onBack?: () => void;
   onSignOut: () => Promise<void>;
   onOpenAdmin: () => void;
   onSelectProduct: (product: Product) => void;
@@ -77,6 +79,7 @@ export function AccountView({
   ordersRefreshKey = 0,
   needsOnboarding = false,
   onTabChange,
+  onBack,
   onSignOut,
   onOpenAdmin,
   onSelectProduct,
@@ -227,7 +230,17 @@ export function AccountView({
     !profile?.termsAccepted;
 
   return (
-    <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+    <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C564E] hover:text-[#111111] mb-4 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Collection</span>
+        </button>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#E6E2DA]">
         <div>
           <p className="text-xs text-[#5C564E] mb-1">Fashion 612 Account</p>

@@ -1,4 +1,4 @@
-import { Check, Heart, MessageCircle, Ruler, ShoppingBag, Star, Truck, X } from 'lucide-react';
+import { ArrowLeft, Check, Heart, MessageCircle, Ruler, ShoppingBag, Star, Truck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Product, Review, StorePublicConfig } from '../types';
@@ -137,39 +137,58 @@ export function ProductDetailModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-modal-in relative bg-[#FAF9F6] w-full max-w-4xl max-h-[94vh] sm:max-h-[90vh] overflow-y-auto shadow-2xl flex flex-col">
-        <button
-          type="button"
-          onClick={onClose}
-          className="sticky sm:fixed top-3 right-3 self-end z-20 -mb-11 mr-3 w-10 h-10 bg-white/95 text-[#111111] border border-[#E6E2DA] flex items-center justify-center hover:bg-black hover:text-[#DFBE6F] transition-colors cursor-pointer"
-          aria-label="Close product details"
-        >
-          <X className="w-5 h-5" />
-        </button>
+      <div className="animate-modal-in relative bg-[#FAF9F6] w-full max-w-4xl h-[96vh] sm:h-auto sm:max-h-[90vh] shadow-2xl flex flex-col overflow-hidden">
+        {/* Always-visible pinned header with Back & Close buttons */}
+        <div className="shrink-0 z-20 bg-white border-b border-[#E6E2DA] px-3 sm:px-5 h-12 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 py-1.5 pr-3 text-sm font-medium text-[#111111] hover:text-[#A68232] transition-colors cursor-pointer shrink-0"
+            aria-label="Go back to collection"
+          >
+            <ArrowLeft className="w-5 h-5" />
+            <span>Back</span>
+          </button>
 
-        <div className="grid grid-cols-1 md:grid-cols-2">
-          {/* Left: Portrait Photography */}
-          <div className="bg-[#F3F1EC] aspect-[3/4] md:aspect-auto md:min-h-[540px] relative overflow-hidden">
-            {!imgFailed ? (
-              <img
-                src={product.imageUrl}
-                alt={product.name}
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover object-top"
-              />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
-                <span className="font-display text-2xl text-[#111111]">
-                  Fashion 612
-                </span>
-                <span className="text-xs text-[#5C564E] mt-1">{product.name}</span>
-              </div>
-            )}
-          </div>
+          <span className="text-xs font-medium text-[#5C564E] truncate">
+            {product.name}
+          </span>
 
-          {/* Right: Contiguous Purchase Module */}
-          <div className="p-5 sm:p-8 flex flex-col pb-28 sm:pb-8">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 -mr-1.5 flex items-center justify-center text-[#111111] hover:bg-black hover:text-[#DFBE6F] transition-colors cursor-pointer shrink-0"
+            aria-label="Close product details"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable product content */}
+        <div className="flex-1 overflow-y-auto overscroll-contain">
+          <div className="grid grid-cols-1 md:grid-cols-2">
+            {/* Left: Portrait Photography */}
+            <div className="bg-[#F3F1EC] aspect-[3/4] md:aspect-auto md:min-h-[540px] relative overflow-hidden">
+              {!imgFailed ? (
+                <img
+                  src={product.imageUrl}
+                  alt={product.name}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="w-full h-full object-cover object-top"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
+                  <span className="font-display text-2xl text-[#111111]">
+                    Fashion 612
+                  </span>
+                  <span className="text-xs text-[#5C564E] mt-1">{product.name}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Right: Contiguous Purchase Module */}
+            <div className="p-5 sm:p-8 flex flex-col">
             <div className="flex items-center gap-2 text-xs text-[#5C564E] mb-2">
               <span>{product.category}</span>
               <span aria-hidden="true">·</span>
@@ -473,9 +492,10 @@ export function ProductDetailModal({
             </div>
           </div>
         </div>
+        </div>
 
-        {/* Mobile Sticky Purchase Bar */}
-        <div className="sm:hidden sticky bottom-0 inset-x-0 bg-white border-t border-[#E6E2DA] px-4 py-3 flex items-center gap-2.5">
+        {/* Mobile Pinned Purchase Bar */}
+        <div className="sm:hidden shrink-0 bg-white border-t border-[#E6E2DA] px-4 py-3 flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => onToggleWishlist(product.id)}

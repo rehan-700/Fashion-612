@@ -1,24 +1,29 @@
 import * as XLSX from 'xlsx';
 import { Order, OrderFinancial, Product, ProductCost, UserProfile } from '../types';
 import { formatOrderDate } from '../services/store';
+import { sanitizeSpreadsheetCell } from './commerce';
 
 function todayStamp(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function safe(v: string | undefined | null): string {
+  return sanitizeSpreadsheetCell(v || '');
+}
+
 function buildCustomerRows(users: UserProfile[]) {
   return users.map((u) => ({
-    'Full Name': u.displayName || '',
-    Email: u.email || '',
-    'Mobile No.': u.phone || '',
-    'Full Address': u.address || '',
-    City: u.city || '',
-    State: u.state || '',
-    'PIN Code': u.pincode || '',
+    'Full Name': safe(u.displayName),
+    Email: safe(u.email),
+    'Mobile No.': safe(u.phone),
+    'Full Address': safe(u.address),
+    City: safe(u.city),
+    State: safe(u.state),
+    'PIN Code': safe(u.pincode),
     'Terms Accepted': u.termsAccepted ? 'Yes' : 'No',
     'Terms Accepted Date': u.termsAcceptedAt ? formatOrderDate(u.termsAcceptedAt) : '',
     'Registered Date': formatOrderDate(u.createdAt),
-    'User ID': u.userId,
+    'User ID': safe(u.userId),
   }));
 }
 
@@ -36,32 +41,34 @@ function buildOrderRows(
     const costTotal = fin?.costTotal ?? estCost;
     const netProfit = fin?.netProfit ?? o.total - o.shippingFee - costTotal;
     return {
-      'Order ID': o.orderNumber,
+      'Order ID': safe(o.orderNumber),
       Date: formatOrderDate(o.createdAt),
-      Status: o.status,
-      'Customer Name': o.customerName,
-      Email: o.customerEmail,
-      'Mobile No.': o.phone,
-      'Full Address': o.address,
-      City: o.city,
-      State: o.state,
-      'PIN Code': o.pincode,
-      Items: o.items
-        .map((i) => `${i.name} (${i.size}) x${i.quantity}`)
-        .join(' | '),
-      'Payment Method': o.paymentMethod,
-      'Payment Ref': o.paymentRef || '',
-      Coupon: o.couponCode || '',
+      Status: safe(o.status),
+      'Customer Name': safe(o.customerName),
+      Email: safe(o.customerEmail),
+      'Mobile No.': safe(o.phone),
+      'Full Address': safe(o.address),
+      City: safe(o.city),
+      State: safe(o.state),
+      'PIN Code': safe(o.pincode),
+      Items: safe(
+        o.items
+          .map((i) => `${i.name} (${i.size}) x${i.quantity}`)
+          .join(' | ')
+      ),
+      'Payment Method': safe(o.paymentMethod),
+      'Payment Ref': safe(o.paymentRef),
+      Coupon: safe(o.couponCode),
       'Subtotal (₹)': o.subtotal,
       'Discount (₹)': o.discount,
       'Shipping (₹)': o.shippingFee,
       'Total (₹)': o.total,
       'Private Cost (₹)': costTotal,
       'Net Profit (₹)': netProfit,
-      Courier: o.courierName || '',
-      'Tracking / AWB': o.trackingId || '',
+      Courier: safe(o.courierName),
+      'Tracking / AWB': safe(o.trackingId),
       'Terms Accepted': o.termsAccepted ? 'Yes' : 'No',
-      'Internal Note': fin?.internalNote || '',
+      'Internal Note': safe(fin?.internalNote),
     };
   });
 }
@@ -70,17 +77,17 @@ function buildProductRows(products: Product[], costs: Record<string, ProductCost
   return products.map((p) => {
     const cost = costs[p.id]?.costPrice ?? 0;
     return {
-      SKU: p.sku,
-      Name: p.name,
-      Category: p.category,
+      SKU: safe(p.sku),
+      Name: safe(p.name),
+      Category: safe(p.category),
       'Selling Price (₹)': p.price,
       'MRP (₹)': p.mrp,
       'Private Cost (₹)': cost,
       'Profit Per Unit (₹)': p.price - cost,
       Stock: p.stock,
-      Sizes: p.sizes.join(', '),
-      Fabric: p.fabric || '',
-      Color: p.color || '',
+      Sizes: safe(p.sizes.join(', ')),
+      Fabric: safe(p.fabric),
+      Color: safe(p.color),
       Status: p.active ? 'Live' : 'Hidden',
     };
   });

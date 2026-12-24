@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Check,
   Heart,
   Home,
@@ -116,6 +117,47 @@ function FashionStoreApp() {
   const storyRef = useRef<HTMLElement | null>(null);
   const categoryRailRef = useRef<HTMLElement | null>(null);
   const signInInFlightRef = useRef(false);
+  const isModalPushedRef = useRef(false);
+
+  // Android hardware / browser Back button support for modals, drawers & subviews
+  useEffect(() => {
+    const anyOverlayOpen = Boolean(selectedProduct) || cartOpen || deliveryModalOpen;
+    const onSubView = view !== 'store';
+    if (anyOverlayOpen || onSubView) {
+      if (!isModalPushedRef.current) {
+        window.history.pushState({ fashion612Nav: true }, '');
+        isModalPushedRef.current = true;
+      }
+    } else {
+      isModalPushedRef.current = false;
+    }
+  }, [selectedProduct, cartOpen, deliveryModalOpen, view]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (selectedProduct) {
+        setSelectedProduct(null);
+        isModalPushedRef.current = false;
+        return;
+      }
+      if (cartOpen) {
+        setCartOpen(false);
+        isModalPushedRef.current = false;
+        return;
+      }
+      if (deliveryModalOpen) {
+        setDeliveryModalOpen(false);
+        isModalPushedRef.current = false;
+        return;
+      }
+      if (view !== 'store') {
+        setView('store');
+        isModalPushedRef.current = false;
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [selectedProduct, cartOpen, deliveryModalOpen, view]);
 
   const refreshCatalog = useCallback(async () => {
     const live = await fetchPublicProducts();
@@ -586,6 +628,7 @@ function FashionStoreApp() {
                 setAccountInitialTab(nextTab);
                 setView(nextTab === 'orders' ? 'track' : 'account');
               }}
+              onBack={() => setView('store')}
               onSignOut={handleSignOut}
               onOpenAdmin={() => setView('admin')}
               onSelectProduct={setSelectedProduct}
@@ -594,7 +637,15 @@ function FashionStoreApp() {
               onProfileSaved={setProfile}
             />
           ) : accountInitialTab === 'wishlist' ? (
-            <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+            <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12">
+              <button
+                type="button"
+                onClick={() => setView('store')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C564E] hover:text-[#111111] mb-4 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back to Collection</span>
+              </button>
               <div className="flex items-end justify-between gap-4 pb-6 border-b border-[#E6E2DA] mb-6">
                 <div>
                   <p className="text-xs text-[#5C564E] mb-1">Saved Pieces</p>
@@ -646,7 +697,15 @@ function FashionStoreApp() {
               )}
             </section>
           ) : (
-            <section className="max-w-xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
+            <section className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-16">
+              <button
+                type="button"
+                onClick={() => setView('store')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C564E] hover:text-[#111111] mb-4 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back to Collection</span>
+              </button>
               <div className="bg-white border border-[#E6E2DA] p-7 sm:p-9 text-center space-y-4">
                 <Package className="w-10 h-10 text-[#C9A24B] mx-auto" />
                 <h1 className="font-display text-3xl font-semibold text-[#111111]">

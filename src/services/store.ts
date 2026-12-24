@@ -39,7 +39,7 @@ import {
   UserProfile,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { emailToInviteId } from '../utils/commerce';
+import { emailToInviteId, isSafeImageUrl } from '../utils/commerce';
 
 // -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
@@ -263,6 +263,10 @@ export async function saveProductAdmin(
 ): Promise<void> {
   const path = `products/${product.id}`;
   const cleanMrp = Math.max(product.price, product.mrp);
+  const safeImg = product.imageUrl.trim().slice(0, 1000);
+  if (!isSafeImageUrl(safeImg)) {
+    throw new Error('Please use a valid http(s) or relative image URL.');
+  }
   const basePayload = {
     id: product.id,
     sku: product.sku.trim().slice(0, 32),
@@ -277,7 +281,7 @@ export async function saveProductAdmin(
     mrp: Math.max(1, Math.round(Number(cleanMrp))),
     stock: Math.max(0, Math.round(Number(product.stock))),
     sizes: product.sizes.length > 0 ? product.sizes.slice(0, 10) : ['Free Size'],
-    imageUrl: product.imageUrl.trim().slice(0, 1000),
+    imageUrl: safeImg,
     featured: Boolean(product.featured),
     active: Boolean(product.active),
     ratingAvg: Number(product.ratingAvg ?? 0),
@@ -514,7 +518,15 @@ export async function toggleWishlistDoc(
 export async function createCustomerOrder(
   orderData: Omit<Order, 'id' | 'status' | 'courierName' | 'trackingId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
-  const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  let randPart = '';
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(bytes);
+    randPart = Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+  } else {
+    randPart = Math.random().toString(36).slice(2, 8);
+  }
+  const orderId = `ord_${Date.now()}_${randPart}`;
   const path = `orders/${orderId}`;
   try {
     const payload: Record<string, unknown> = {
@@ -665,10 +677,10 @@ export async function lookupCoupon(code: string): Promise<Coupon | null> {
     if (snap.exists()) {
       return snap.data() as Coupon;
     }
+    return null;
   } catch {
-    // Fall back to starter coupons only if lookup isn't found in fresh DB
+    return null;
   }
-  return DEFAULT_COUPONS.find((c) => c.code === clean) || null;
 }
 
 export async function fetchAllCouponsAdmin(): Promise<Coupon[]> {

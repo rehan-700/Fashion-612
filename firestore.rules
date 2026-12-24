@@ -53,6 +53,11 @@ service cloud.firestore {
       return pin is string && pin.size() == 6 && pin.matches('^[1-9][0-9]{5}$');
     }
 
+    function isSafeImageUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 1000
+        && url.matches('^(https://|http://|/).*');
+    }
+
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
@@ -79,7 +84,7 @@ service cloud.firestore {
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
         && data.stock is number && data.stock >= 0 && data.stock <= 10000
         && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 10 && data.sizes[0] is string
-        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1000
+        && isSafeImageUrl(data.imageUrl)
         && data.featured is bool
         && data.active is bool
         && (!( 'ratingAvg' in data ) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
@@ -291,7 +296,7 @@ service cloud.firestore {
     // Public Catalog (No cost/margin data allowed here)
     // -------------------------------------------------------------------------
     match /products/{productId} {
-      allow get: if isValidId(productId);
+      allow get: if isValidId(productId) && (resource == null || resource.data.active == true || isAdmin());
       allow list: if resource.data.active == true || isAdmin();
       allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -334,6 +339,7 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email.lower()
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId)
         && incoming().userId == existing().userId
@@ -362,6 +368,12 @@ service cloud.firestore {
       allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
       allow create: if isVerified() && isValidId(orderId) && isValidOrder(incoming())
         && incoming().userId == request.auth.uid
+        && incoming().customerEmail == request.auth.token.email.lower()
+        && incoming().phone.matches('^[0-9]{10,12}$')
+        && incoming().subtotal > 0
+        && incoming().discount <= incoming().subtotal
+        && (('couponCode' in incoming()) || incoming().discount == 0)
+        && incoming().total == (incoming().subtotal - incoming().discount + incoming().shippingFee)
         && incoming().status == 'placed'
         && incoming().termsAccepted == true
         && !('courierName' in incoming())
@@ -440,9 +452,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           isAdmin()
-          || (isPrimaryAdmin() && uid == request.auth.uid)
+          || (isPrimaryAdmin() && uid == request.auth.uid && incoming().email == request.auth.token.email.lower())
           || (
             isOwner(uid)
+            && incoming().email == request.auth.token.email.lower()
             && ('inviteId' in incoming())
             && isValidId(incoming().inviteId)
             && exists(/databases/$(database)/documents/partnerInvites/$(incoming().inviteId))
