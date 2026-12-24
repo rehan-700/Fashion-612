@@ -3,14 +3,18 @@ import {
   Database,
   Download,
   Edit3,
+  ImagePlus,
   MessageCircle,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
+  Star,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   ALL_SIZES,
@@ -18,7 +22,6 @@ import {
   DEFAULT_PARTNER_SETTINGS,
   DEFAULT_SITE_TEXTS,
   PRIMARY_ADMIN_EMAIL,
-  PRODUCT_IMAGE_PRESETS,
 } from '../constants';
 import {
   AdminMember,
@@ -39,12 +42,19 @@ import {
   buildWhatsAppStatusUrl,
   calculatePartnerSplit,
   formatINR,
+  generateTrackingCode,
   slugifyProductId,
 } from '../utils/commerce';
+import {
+  compressProductImages,
+  MAX_PRODUCT_PHOTOS,
+} from '../utils/imageUpload';
 import {
   exportCustomersToExcel,
   exportFullReportToExcel,
   exportOrdersToExcel,
+  exportProductsToExcel,
+  exportTrackingAndOrdersToExcel,
 } from '../utils/exportExcel';
 import {
   createPartnerInvite,
@@ -110,6 +120,9 @@ export function AdminView({
   const [draftTexts, setDraftTexts] = useState<StoreSiteTexts>(siteTexts);
   const [savingTexts, setSavingTexts] = useState(false);
 
+  // Admin ownership filter shared across Products, Orders & Customers
+  const [adminFilter, setAdminFilter] = useState<'all' | 'partner1' | 'partner2'>('all');
+
   // Order filter
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
@@ -118,6 +131,7 @@ export function AdminView({
   const [ordTracking, setOrdTracking] = useState('');
   const [ordCost, setOrdCost] = useState('0');
   const [ordNote, setOrdNote] = useState('');
+  const [ordError, setOrdError] = useState('');
 
   // Product editor state
   const [showProdForm, setShowProdForm] = useState(false);
@@ -136,10 +150,15 @@ export function AdminView({
   const [prodNotes, setProdNotes] = useState('');
   const [prodStock, setProdStock] = useState('10');
   const [prodSizes, setProdSizes] = useState<string[]>(['S', 'M', 'L', 'XL']);
-  const [prodImg, setProdImg] = useState(PRODUCT_IMAGE_PRESETS[0].url);
+  const [prodImages, setProdImages] = useState<string[]>([]);
+  const [uploadingImgs, setUploadingImgs] = useState(false);
+  const [prodImgError, setProdImgError] = useState('');
+  const [prodOwnerId, setProdOwnerId] = useState<'partner1' | 'partner2'>('partner1');
   const [prodBadge, setProdBadge] = useState('');
   const [prodFeatured, setProdFeatured] = useState(true);
   const [prodActive, setProdActive] = useState(true);
+  const [savingProd, setSavingProd] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Coupon form
   const [cpCode, setCpCode] = useState('');
@@ -149,7 +168,15 @@ export function AdminView({
 
   // Store & partner settings form
   const [cfgWa, setCfgWa] = useState(storeConfig.whatsappNumber);
-  const [cfgIg, setCfgIg] = useState(storeConfig.instagramHandle);
+  const [cfgP1Name, setCfgP1Name] = useState(storeConfig.partnerOneName || 'Partner 1');
+  const [cfgP1Phone, setCfgP1Phone] = useState(storeConfig.partnerOnePhone || '');
+  const [cfgP2Name, setCfgP2Name] = useState(storeConfig.partnerTwoName || 'Partner 2');
+  const [cfgP2Phone, setCfgP2Phone] = useState(storeConfig.partnerTwoPhone || '');
+  const [cfgIg, setCfgIg] = useState(storeConfig.instagramHandle || '');
+  const [cfgFb, setCfgFb] = useState(storeConfig.facebookUrl || '');
+  const [cfgYt, setCfgYt] = useState(storeConfig.youtubeUrl || '');
+  const [cfgOtherLabel, setCfgOtherLabel] = useState(storeConfig.otherSocialLabel || '');
+  const [cfgOtherUrl, setCfgOtherUrl] = useState(storeConfig.otherSocialUrl || '');
   const [cfgUpi, setCfgUpi] = useState(storeConfig.upiId);
   const [cfgAnnounce, setCfgAnnounce] = useState(storeConfig.announcement || '');
   const [cfgShipFee, setCfgShipFee] = useState(String(storeConfig.shippingFee));
@@ -161,7 +188,7 @@ export function AdminView({
 
   const showNotice = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(''), 3000);
+    window.setTimeout(() => setToast(''), 3200);
   };
 
   const loadAll = async () => {
@@ -203,7 +230,15 @@ export function AdminView({
 
   useEffect(() => {
     setCfgWa(storeConfig.whatsappNumber);
-    setCfgIg(storeConfig.instagramHandle);
+    setCfgP1Name(storeConfig.partnerOneName || 'Partner 1');
+    setCfgP1Phone(storeConfig.partnerOnePhone || '');
+    setCfgP2Name(storeConfig.partnerTwoName || 'Partner 2');
+    setCfgP2Phone(storeConfig.partnerTwoPhone || '');
+    setCfgIg(storeConfig.instagramHandle || '');
+    setCfgFb(storeConfig.facebookUrl || '');
+    setCfgYt(storeConfig.youtubeUrl || '');
+    setCfgOtherLabel(storeConfig.otherSocialLabel || '');
+    setCfgOtherUrl(storeConfig.otherSocialUrl || '');
     setCfgUpi(storeConfig.upiId);
     setCfgAnnounce(storeConfig.announcement || '');
     setCfgShipFee(String(storeConfig.shippingFee));
@@ -227,7 +262,28 @@ export function AdminView({
 
   const { partnerOneShare, partnerTwoShare } = calculatePartnerSplit(totalProfit, partners);
 
+  const getPartnerInfo = (id: 'partner1' | 'partner2') => {
+    if (id === 'partner2') {
+      return {
+        name: storeConfig.partnerTwoName || partners.partnerTwoName || 'Partner 2',
+        phone: (storeConfig.partnerTwoPhone || partners.partnerTwoPhone || '').trim(),
+      };
+    }
+    return {
+      name: storeConfig.partnerOneName || partners.partnerOneName || 'Partner 1',
+      phone: (storeConfig.partnerOnePhone || partners.partnerOnePhone || storeConfig.whatsappNumber || '').trim(),
+    };
+  };
+
+  const partner1Label = getPartnerInfo('partner1').name;
+  const partner2Label = getPartnerInfo('partner2').name;
+
   const openNewProduct = () => {
+    const defaultOwner: 'partner1' | 'partner2' =
+      (user.email || '').toLowerCase() === (partners.partnerTwoEmail || '').toLowerCase() &&
+      partners.partnerTwoEmail
+        ? 'partner2'
+        : 'partner1';
     setEditingProdIsNew(true);
     setProdId('');
     setProdSku(`F612-${Math.floor(100 + Math.random() * 900)}`);
@@ -243,7 +299,9 @@ export function AdminView({
     setProdNotes('');
     setProdStock('10');
     setProdSizes(['S', 'M', 'L', 'XL']);
-    setProdImg(PRODUCT_IMAGE_PRESETS[0].url);
+    setProdImages([]);
+    setProdImgError('');
+    setProdOwnerId(defaultOwner);
     setProdBadge('New Arrival');
     setProdFeatured(true);
     setProdActive(true);
@@ -252,6 +310,12 @@ export function AdminView({
 
   const openEditProduct = (p: Product) => {
     const c = costs[p.id];
+    const existingGallery =
+      Array.isArray(p.imageUrls) && p.imageUrls.length > 0
+        ? p.imageUrls
+        : p.imageUrl
+        ? [p.imageUrl]
+        : [];
     setEditingProdIsNew(false);
     setProdId(p.id);
     setProdSku(p.sku);
@@ -267,43 +331,99 @@ export function AdminView({
     setProdNotes(c?.internalNotes || '');
     setProdStock(String(p.stock));
     setProdSizes(p.sizes);
-    setProdImg(p.imageUrl);
+    setProdImages(existingGallery.slice(0, MAX_PRODUCT_PHOTOS));
+    setProdImgError('');
+    setProdOwnerId(p.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1');
     setProdBadge(p.badge || '');
     setProdFeatured(p.featured);
     setProdActive(p.active);
     setShowProdForm(true);
   };
 
+  const handleGalleryFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setUploadingImgs(true);
+    setProdImgError('');
+    try {
+      const { dataUrls, errors } = await compressProductImages(files, prodImages.length);
+      if (dataUrls.length > 0) {
+        setProdImages((prev) => [...prev, ...dataUrls].slice(0, MAX_PRODUCT_PHOTOS));
+      }
+      if (errors.length > 0) {
+        setProdImgError(errors[0]);
+      }
+    } finally {
+      setUploadingImgs(false);
+    }
+  };
+
+  const handleSetCoverImage = (idx: number) => {
+    setProdImages((prev) => {
+      if (idx <= 0 || idx >= prev.length) return prev;
+      const chosen = prev[idx];
+      return [chosen, ...prev.filter((_, i) => i !== idx)];
+    });
+  };
+
+  const handleRemoveImage = (idx: number) => {
+    setProdImages((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    setProdImgError('');
+    if (prodImages.length < 1) {
+      setProdImgError('Please upload at least 1 photo from your Gallery or Files (up to 7 photos).');
+      return;
+    }
+
+    const ownerInfo = getPartnerInfo(prodOwnerId);
     const id = editingProdIsNew ? slugifyProductId(prodName) : prodId;
-    await saveProductAdmin(
-      {
-        id,
-        sku: prodSku,
-        name: prodName,
-        category: prodCategory,
-        description: prodDesc || 'Curated Fashion 612 piece crafted for comfort and elegance.',
-        fabric: prodFabric,
-        care: prodCare,
-        color: prodColor,
-        price: Number(prodPrice) || 1,
-        mrp: Number(prodMrp) || Number(prodPrice) || 1,
-        stock: Number(prodStock) || 0,
-        sizes: prodSizes.length > 0 ? prodSizes : ['Free Size'],
-        imageUrl: prodImg,
-        badge: prodBadge,
-        featured: prodFeatured,
-        active: prodActive,
-      },
-      Number(prodCost) || 0,
-      prodNotes,
-      editingProdIsNew
-    );
-    setShowProdForm(false);
-    await loadAll();
-    onCatalogChanged();
-    showNotice(editingProdIsNew ? 'Product added.' : 'Product updated.');
+    setSavingProd(true);
+    try {
+      await saveProductAdmin(
+        {
+          id,
+          sku: prodSku,
+          name: prodName,
+          category: prodCategory,
+          description: prodDesc || 'Curated Fashion 612 piece crafted for comfort and elegance.',
+          fabric: prodFabric,
+          care: prodCare,
+          color: prodColor,
+          price: Number(prodPrice) || 1,
+          mrp: Number(prodMrp) || Number(prodPrice) || 1,
+          stock: Number(prodStock) || 0,
+          sizes: prodSizes.length > 0 ? prodSizes : ['Free Size'],
+          imageUrl: prodImages[0],
+          imageUrls: prodImages.slice(0, MAX_PRODUCT_PHOTOS),
+          uploadedByAdminId: prodOwnerId,
+          uploadedByName: ownerInfo.name,
+          uploadedByPhone: ownerInfo.phone,
+          badge: prodBadge,
+          featured: prodFeatured,
+          active: prodActive,
+        },
+        Number(prodCost) || 0,
+        prodNotes,
+        editingProdIsNew
+      );
+      setShowProdForm(false);
+      await loadAll();
+      onCatalogChanged();
+      showNotice(
+        editingProdIsNew
+          ? `Product added under ${ownerInfo.name}.`
+          : `Product updated (${ownerInfo.name}).`
+      );
+    } catch (err) {
+      setProdImgError(err instanceof Error ? err.message : 'Could not save product. Try fewer/smaller photos.');
+    } finally {
+      setSavingProd(false);
+    }
   };
 
   const handleDeleteProduct = async (id: string) => {
@@ -322,16 +442,44 @@ export function AdminView({
     setEditingOrderId(order.id);
     setOrdStatus(order.status);
     setOrdCourier(order.courierName || '');
-    setOrdTracking(order.trackingId || '');
+    setOrdTracking(
+      order.trackingId ||
+        generateTrackingCode(orders.map((o) => o.trackingId || '').filter(Boolean))
+    );
     setOrdCost(String(fin?.costTotal ?? estCost));
     setOrdNote(fin?.internalNote || '');
+    setOrdError('');
+  };
+
+  const handleGenerateUniqueTracking = () => {
+    const existing = orders
+      .filter((o) => o.id !== editingOrderId)
+      .map((o) => o.trackingId || '')
+      .filter(Boolean);
+    setOrdTracking(generateTrackingCode(existing));
+    setOrdError('');
   };
 
   const handleSaveOrder = async (order: Order) => {
+    const cleanTracking = ordTracking.trim().toUpperCase();
+    if (cleanTracking) {
+      const duplicate = orders.find(
+        (o) =>
+          o.id !== order.id &&
+          (o.trackingId || '').trim().toUpperCase() === cleanTracking
+      );
+      if (duplicate) {
+        setOrdError(
+          `Tracking code "${cleanTracking}" is already used by Order ${duplicate.orderNumber}. Click "Generate Unique Code" to avoid duplicates.`
+        );
+        return;
+      }
+    }
+    setOrdError('');
     await updateOrderAdmin(order.id, {
       status: ordStatus,
       courierName: ordCourier,
-      trackingId: ordTracking,
+      trackingId: cleanTracking,
     });
     const costVal = Math.max(0, Number(ordCost) || 0);
     const netProfit = order.total - order.shippingFee - costVal;
@@ -372,7 +520,15 @@ export function AdminView({
     e.preventDefault();
     const updated: StorePublicConfig = {
       whatsappNumber: cfgWa.trim(),
+      partnerOneName: cfgP1Name.trim() || 'Partner 1',
+      partnerOnePhone: cfgP1Phone.trim(),
+      partnerTwoName: cfgP2Name.trim() || 'Partner 2',
+      partnerTwoPhone: cfgP2Phone.trim(),
       instagramHandle: cfgIg.trim(),
+      facebookUrl: cfgFb.trim(),
+      youtubeUrl: cfgYt.trim(),
+      otherSocialLabel: cfgOtherLabel.trim(),
+      otherSocialUrl: cfgOtherUrl.trim(),
       upiId: cfgUpi.trim(),
       announcement: cfgAnnounce.trim(),
       shippingFee: Number(cfgShipFee) || 0,
@@ -380,13 +536,23 @@ export function AdminView({
     };
     await saveStorePublicConfig(updated);
     onStoreConfigChanged(updated);
-    showNotice('Store settings saved.');
+    showNotice('Store contacts & social settings saved.');
   };
 
   const handleSavePartnerSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     await savePartnerSettings(partners);
-    showNotice('Partner split settings saved.');
+    // Keep public store config partner names & phones in sync
+    const syncedPublic: StorePublicConfig = {
+      ...storeConfig,
+      partnerOneName: partners.partnerOneName.trim() || 'Partner 1',
+      partnerOnePhone: (partners.partnerOnePhone || storeConfig.partnerOnePhone || '').trim(),
+      partnerTwoName: partners.partnerTwoName.trim() || 'Partner 2',
+      partnerTwoPhone: (partners.partnerTwoPhone || storeConfig.partnerTwoPhone || '').trim(),
+    };
+    await saveStorePublicConfig(syncedPublic);
+    onStoreConfigChanged(syncedPublic);
+    showNotice('Partner split & phone settings saved.');
   };
 
   const handleInvitePartner = async (e: React.FormEvent) => {
@@ -415,10 +581,41 @@ export function AdminView({
     showNotice('Defaults loaded. Click "Save All Site Texts" to apply.');
   };
 
-  const filteredOrders =
-    orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter);
+  const getOrderAdminIds = (o: Order): Set<string> => {
+    const ids = new Set<string>(o.assignedAdmins || []);
+    (o.items || []).forEach((it) => {
+      if (it.uploadedByAdminId === 'partner1' || it.uploadedByAdminId === 'partner2') {
+        ids.add(it.uploadedByAdminId);
+      }
+    });
+    return ids;
+  };
+
+  const getCustomerAdminIds = (userId: string): Set<string> => {
+    const ids = new Set<string>();
+    orders.forEach((o) => {
+      if (o.userId === userId) {
+        getOrderAdminIds(o).forEach((id) => ids.add(id));
+      }
+    });
+    return ids;
+  };
+
+  const filteredProducts = products.filter((p) => {
+    if (adminFilter === 'all') return true;
+    return (p.uploadedByAdminId || 'partner1') === adminFilter;
+  });
+
+  const filteredOrders = orders.filter((o) => {
+    if (orderFilter !== 'all' && o.status !== orderFilter) return false;
+    if (adminFilter === 'all') return true;
+    return getOrderAdminIds(o).has(adminFilter);
+  });
 
   const filteredCustomers = customers.filter((c) => {
+    if (adminFilter !== 'all' && !getCustomerAdminIds(c.userId).has(adminFilter)) {
+      return false;
+    }
     const q = customerSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -429,6 +626,43 @@ export function AdminView({
       (c.pincode || '').toLowerCase().includes(q)
     );
   });
+
+  const activeAdminLabelSlug =
+    adminFilter === 'partner1'
+      ? partner1Label.replace(/[^a-zA-Z0-9]+/g, '-')
+      : adminFilter === 'partner2'
+      ? partner2Label.replace(/[^a-zA-Z0-9]+/g, '-')
+      : 'All-Admins';
+
+  const partnerNamesRef = {
+    partnerOneName: partner1Label,
+    partnerTwoName: partner2Label,
+  };
+
+  const renderAdminCategoryFilter = () => (
+    <div className="flex flex-wrap items-center gap-1 bg-[#F3F1EC] p-1 w-fit">
+      {(
+        [
+          { id: 'all', label: 'All Admins' },
+          { id: 'partner1', label: partner1Label },
+          { id: 'partner2', label: partner2Label },
+        ] as const
+      ).map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          onClick={() => setAdminFilter(opt.id)}
+          className={`px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            adminFilter === opt.id
+              ? 'bg-black text-[#DFBE6F]'
+              : 'text-[#5C564E] hover:text-[#111111]'
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
 
   const toggleSizeOption = (size: string) => {
     setProdSizes((prev) =>
@@ -525,7 +759,14 @@ export function AdminView({
                     <button
                       type="button"
                       onClick={() => {
-                        exportFullReportToExcel(customers, orders, products, financials, costs);
+                        exportFullReportToExcel(
+                          customers,
+                          orders,
+                          products,
+                          financials,
+                          costs,
+                          partnerNamesRef
+                        );
                         showNotice('Exported Fashion612-Full-Report.xlsx');
                       }}
                       className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#2D6A4F] text-white text-xs font-semibold hover:bg-[#23543E] transition-colors cursor-pointer"
@@ -663,7 +904,23 @@ export function AdminView({
                       Selling prices are public. Cost price and profit notes are stored privately for partners only.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exportProductsToExcel(
+                          filteredProducts,
+                          costs,
+                          partnerNamesRef,
+                          `Products-${activeAdminLabelSlug}`
+                        );
+                        showNotice(`Exported products (${activeAdminLabelSlug}) to Excel.`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#2D6A4F] text-white text-xs font-semibold hover:bg-[#23543E] transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Products (.xlsx)</span>
+                    </button>
                     {products.length === 0 && (
                       <button
                         type="button"
@@ -684,6 +941,8 @@ export function AdminView({
                     </button>
                   </div>
                 </div>
+
+                {renderAdminCategoryFilter()}
 
                 {showProdForm && (
                   <form
@@ -846,30 +1105,139 @@ export function AdminView({
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Image URL (or select preset)</label>
-                      <input
-                        required
-                        value={prodImg}
-                        onChange={(e) => setProdImg(e.target.value)}
-                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm mb-2 focus:outline-none focus:border-[#111111]"
-                      />
-                      <div className="flex flex-wrap gap-1.5">
-                        {PRODUCT_IMAGE_PRESETS.map((pr) => (
-                          <button
-                            key={pr.url}
-                            type="button"
-                            onClick={() => setProdImg(pr.url)}
-                            className={`px-2.5 py-1 text-[11px] border cursor-pointer ${
-                              prodImg === pr.url
-                                ? 'bg-black text-white border-black'
-                                : 'bg-white text-[#5C564E] border-[#E6E2DA]'
-                            }`}
-                          >
-                            {pr.label}
-                          </button>
-                        ))}
+                    {/* Which Admin is uploading this product? */}
+                    <div className="bg-[#FFF9ED] border border-[#C9A24B]/50 p-4 space-y-2">
+                      <label className="block text-xs font-semibold text-[#111111]">
+                        Uploaded By Which Admin? *
+                      </label>
+                      <p className="text-[11px] text-[#5C564E]">
+                        Customers who view this product will contact this admin on WhatsApp, and orders containing this product are linked to this admin.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        {(['partner1', 'partner2'] as const).map((pid) => {
+                          const info = getPartnerInfo(pid);
+                          const selected = prodOwnerId === pid;
+                          return (
+                            <button
+                              key={pid}
+                              type="button"
+                              onClick={() => setProdOwnerId(pid)}
+                              className={`p-3 text-left border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-black text-white border-black'
+                                  : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                              }`}
+                            >
+                              <div className="text-xs font-semibold">{info.name}</div>
+                              <div
+                                className={`text-[11px] mt-0.5 tabular-nums ${
+                                  selected ? 'text-[#DFBE6F]' : 'text-[#5C564E]'
+                                }`}
+                              >
+                                {info.phone || 'Add phone in Store & Partners tab'}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
+                    </div>
+
+                    {/* Gallery / File Photo Uploader (1 required, up to 7 max — NO URL input) */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#111111]">
+                            Product Photos from Gallery / Files * ({prodImages.length}/{MAX_PRODUCT_PHOTOS})
+                          </label>
+                          <p className="text-[11px] text-[#5C564E]">
+                            Minimum 1 photo required, up to 7 photos optional. Photos are compressed automatically.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={uploadingImgs || prodImages.length >= MAX_PRODUCT_PHOTOS}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus className="w-4 h-4" />
+                          <span>
+                            {uploadingImgs
+                              ? 'Optimizing...'
+                              : prodImages.length >= MAX_PRODUCT_PHOTOS
+                              ? 'Max 7 Photos'
+                              : 'Upload from Gallery / Files'}
+                          </span>
+                        </button>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/jpeg,image/jpg,image/png,image/webp"
+                          multiple
+                          onChange={handleGalleryFileChange}
+                          className="hidden"
+                        />
+                      </div>
+
+                      {prodImgError && (
+                        <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                          {prodImgError}
+                        </p>
+                      )}
+
+                      {prodImages.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full py-8 border-2 border-dashed border-[#DCD6CC] bg-[#FAF9F6] text-center hover:border-[#C9A24B] transition-colors cursor-pointer"
+                        >
+                          <ImagePlus className="w-7 h-7 text-[#A68232] mx-auto mb-2" />
+                          <span className="block text-xs font-semibold text-[#111111]">
+                            Tap to select 1–7 photos from your Gallery or Files
+                          </span>
+                          <span className="block text-[11px] text-[#5C564E] mt-0.5">
+                            JPG, PNG, or WebP supported
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 gap-2.5">
+                          {prodImages.map((src, idx) => (
+                            <div
+                              key={`upload-thumb-${idx}`}
+                              className={`relative border-2 bg-[#F3F1EC] aspect-[3/4] overflow-hidden ${
+                                idx === 0 ? 'border-[#C9A24B]' : 'border-[#E6E2DA]'
+                              }`}
+                            >
+                              <img
+                                src={src}
+                                alt={`Product photo ${idx + 1}`}
+                                className="w-full h-full object-cover object-top"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveImage(idx)}
+                                aria-label={`Remove photo ${idx + 1}`}
+                                className="absolute top-1 right-1 w-6 h-6 bg-black/80 text-white flex items-center justify-center hover:bg-[#9E2A2B] cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                              {idx === 0 ? (
+                                <span className="absolute bottom-0 inset-x-0 bg-[#C9A24B] text-black text-[10px] font-bold text-center py-0.5">
+                                  Cover
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetCoverImage(idx)}
+                                  className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[10px] py-0.5 flex items-center justify-center gap-0.5 hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                                >
+                                  <Star className="w-2.5 h-2.5" />
+                                  <span>Cover</span>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -914,9 +1282,10 @@ export function AdminView({
                     <div className="pt-2 flex gap-2">
                       <button
                         type="submit"
-                        className="px-6 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                        disabled={savingProd || uploadingImgs}
+                        className="px-6 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
                       >
-                        Save Product
+                        {savingProd ? 'Saving...' : 'Save Product'}
                       </button>
                       <button
                         type="button"
@@ -934,6 +1303,8 @@ export function AdminView({
                     <thead className="border-b border-[#E6E2DA] bg-[#F3F1EC] text-[#5C564E]">
                       <tr>
                         <th className="py-3 px-4 font-medium">Product</th>
+                        <th className="py-3 px-3 font-medium">Admin Owner</th>
+                        <th className="py-3 px-3 font-medium">Photos</th>
                         <th className="py-3 px-3 font-medium">Price</th>
                         <th className="py-3 px-3 font-medium">Private Cost</th>
                         <th className="py-3 px-3 font-medium">Margin</th>
@@ -943,16 +1314,27 @@ export function AdminView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E6E2DA]">
-                      {products.length === 0 ? (
+                      {filteredProducts.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-[#5C564E]">
-                            No products in database yet. Click &quot;Seed 5 Starter Items&quot; or &quot;Add Product&quot;.
+                          <td colSpan={9} className="py-8 text-center text-[#5C564E]">
+                            {products.length === 0
+                              ? 'No products in database yet. Click "Seed 5 Starter Items" or "Add Product".'
+                              : 'No products match this admin filter.'}
                           </td>
                         </tr>
                       ) : (
-                        products.map((p) => {
+                        filteredProducts.map((p) => {
                           const c = costs[p.id]?.costPrice ?? 0;
                           const m = p.price - c;
+                          const photoCount =
+                            Array.isArray(p.imageUrls) && p.imageUrls.length > 0
+                              ? p.imageUrls.length
+                              : p.imageUrl
+                              ? 1
+                              : 0;
+                          const ownerName =
+                            p.uploadedByName ||
+                            (p.uploadedByAdminId === 'partner2' ? partner2Label : partner1Label);
                           return (
                             <tr key={p.id}>
                               <td className="py-3 px-4">
@@ -971,6 +1353,13 @@ export function AdminView({
                                   </div>
                                 </div>
                               </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span className="font-medium text-[#111111]">{ownerName}</span>
+                                {p.uploadedByPhone && (
+                                  <div className="text-[10px] text-[#5C564E]">{p.uploadedByPhone}</div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3">{photoCount}</td>
                               <td className="py-3 px-3 font-medium">{formatINR(p.price)}</td>
                               <td className="py-3 px-3 text-[#5C564E]">{formatINR(c)}</td>
                               <td className="py-3 px-3 font-semibold text-[#2D6A4F]">{formatINR(m)}</td>
@@ -1021,31 +1410,58 @@ export function AdminView({
                     <button
                       type="button"
                       onClick={() => {
-                        exportOrdersToExcel(orders, financials, costs);
-                        showNotice('Exported Fashion612-Orders.xlsx');
+                        exportTrackingAndOrdersToExcel(
+                          filteredOrders,
+                          financials,
+                          costs,
+                          partnerNamesRef,
+                          `Tracking-Orders-${activeAdminLabelSlug}`
+                        );
+                        showNotice(`Exported tracking codes & orders (${activeAdminLabelSlug}).`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-black text-[#DFBE6F] text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Tracking &amp; Orders</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exportOrdersToExcel(
+                          filteredOrders,
+                          financials,
+                          costs,
+                          partnerNamesRef,
+                          `Orders-${activeAdminLabelSlug}`
+                        );
+                        showNotice(`Exported Fashion612-Orders-${activeAdminLabelSlug}.xlsx`);
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#2D6A4F] text-white text-xs font-semibold hover:bg-[#23543E] transition-colors cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Export Orders (.xlsx)</span>
                     </button>
+                  </div>
+                </div>
 
-                    <div className="flex flex-wrap gap-1 bg-[#F3F1EC] p-1">
-                      {(['all', 'placed', 'confirmed', 'shipped', 'delivered', 'cancelled'] as const).map(
-                        (st) => (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => setOrderFilter(st)}
-                            className={`px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
-                              orderFilter === st ? 'bg-white text-[#111111] shadow-sm' : 'text-[#5C564E]'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        )
-                      )}
-                    </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {renderAdminCategoryFilter()}
+                  <div className="flex flex-wrap gap-1 bg-[#F3F1EC] p-1">
+                    {(['all', 'placed', 'confirmed', 'shipped', 'delivered', 'cancelled'] as const).map(
+                      (st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setOrderFilter(st)}
+                          className={`px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
+                            orderFilter === st ? 'bg-white text-[#111111] shadow-sm' : 'text-[#5C564E]'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      )
+                    )}
                   </div>
                 </div>
 
@@ -1058,20 +1474,38 @@ export function AdminView({
                     {filteredOrders.map((order) => {
                       const isEditing = editingOrderId === order.id;
                       const fin = financials[order.id];
+                      const ownerIds = Array.from(getOrderAdminIds(order));
+                      const ownerNames =
+                        ownerIds.length > 0
+                          ? ownerIds
+                              .map((id) => (id === 'partner2' ? partner2Label : partner1Label))
+                              .join(', ')
+                          : 'Unassigned';
                       return (
                         <div key={order.id} className="bg-white border border-[#E6E2DA] p-5">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E6E2DA]">
                             <div>
-                              <div className="flex items-center gap-2 text-sm font-semibold">
+                              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                                 <span className="font-mono">{order.orderNumber}</span>
                                 <span className="text-[#5C564E] font-normal">·</span>
                                 <span className="capitalize text-[#A68232]">{order.status}</span>
+                                <span className="text-[#5C564E] font-normal">·</span>
+                                <span className="text-xs font-medium text-[#111111]">
+                                  Admin: {ownerNames}
+                                </span>
                               </div>
                               <p className="text-xs text-[#5C564E] mt-0.5 tabular-nums">
                                 {formatOrderDate(order.createdAt)} · {order.paymentMethod}
                                 {order.paymentRef ? ` (Ref: ${order.paymentRef})` : ''} · Total{' '}
                                 <span className="font-semibold text-[#111111]">{formatINR(order.total)}</span>
                                 {fin ? ` · Net Profit: ${formatINR(fin.netProfit)}` : ''}
+                              </p>
+                              <p className="text-xs text-[#111111] mt-1">
+                                Tracking Code:{' '}
+                                <span className="font-mono font-semibold text-[#A68232] select-all">
+                                  {order.trackingId || 'Not assigned'}
+                                </span>
+                                {order.courierName ? ` · Courier: ${order.courierName}` : ''}
                               </p>
                             </div>
                             <div className="flex items-center gap-3 text-xs">
@@ -1104,19 +1538,15 @@ export function AdminView({
                               <p className="text-[#5C564E]">
                                 {order.address}, {order.city}, {order.state} - {order.pincode}
                               </p>
-                              {(order.courierName || order.trackingId) && (
-                                <p className="mt-1 text-[#111111]">
-                                  Courier: {order.courierName || '—'} · AWB: {order.trackingId || '—'}
-                                </p>
-                              )}
                             </div>
                             <div className="space-y-1">
                               {order.items.map((it, idx) => (
-                                <div key={idx} className="flex justify-between tabular-nums">
+                                <div key={idx} className="flex justify-between gap-2 tabular-nums">
                                   <span className="text-[#5C564E]">
                                     {it.name} ({it.size}) ×{it.quantity}
+                                    {it.uploadedByName ? ` · ${it.uploadedByName}` : ''}
                                   </span>
-                                  <span className="font-medium">
+                                  <span className="font-medium shrink-0">
                                     {formatINR(it.price * it.quantity)}
                                   </span>
                                 </div>
@@ -1125,66 +1555,86 @@ export function AdminView({
                           </div>
 
                           {isEditing && (
-                            <div className="mt-4 pt-4 border-t border-[#E6E2DA] bg-[#F3F1EC] p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-                              <div>
-                                <label className="block font-medium mb-1">Status</label>
-                                <select
-                                  value={ordStatus}
-                                  onChange={(e) => setOrdStatus(e.target.value as OrderStatus)}
-                                  className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
-                                >
-                                  <option value="placed">Placed</option>
-                                  <option value="confirmed">Confirmed</option>
-                                  <option value="shipped">Shipped</option>
-                                  <option value="delivered">Delivered</option>
-                                  <option value="cancelled">Cancelled</option>
-                                </select>
+                            <div className="mt-4 pt-4 border-t border-[#E6E2DA] bg-[#F3F1EC] p-4 space-y-3 text-xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                <div>
+                                  <label className="block font-medium mb-1">Status</label>
+                                  <select
+                                    value={ordStatus}
+                                    onChange={(e) => setOrdStatus(e.target.value as OrderStatus)}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  >
+                                    <option value="placed">Placed</option>
+                                    <option value="confirmed">Confirmed</option>
+                                    <option value="shipped">Shipped</option>
+                                    <option value="delivered">Delivered</option>
+                                    <option value="cancelled">Cancelled</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-medium mb-1">Courier</label>
+                                  <input
+                                    value={ordCourier}
+                                    onChange={(e) => setOrdCourier(e.target.value)}
+                                    placeholder="e.g., Delhivery"
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  />
+                                </div>
+                                <div>
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="font-medium">Unique Tracking Code</label>
+                                    <button
+                                      type="button"
+                                      onClick={handleGenerateUniqueTracking}
+                                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#A68232] hover:underline cursor-pointer"
+                                    >
+                                      <RefreshCw className="w-3 h-3" />
+                                      <span>Generate</span>
+                                    </button>
+                                  </div>
+                                  <input
+                                    value={ordTracking}
+                                    onChange={(e) => {
+                                      setOrdTracking(e.target.value.toUpperCase());
+                                      setOrdError('');
+                                    }}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2 font-mono"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block font-medium mb-1">Private Cost (₹)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={ordCost}
+                                    onChange={(e) => setOrdCost(e.target.value)}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <label className="block font-medium mb-1">Internal Partner Note</label>
+                                  <input
+                                    value={ordNote}
+                                    onChange={(e) => setOrdNote(e.target.value)}
+                                    placeholder="Private dispatch note"
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  />
+                                </div>
+                                <div className="flex items-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveOrder(order)}
+                                    className="w-full py-2 bg-black text-white font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                                  >
+                                    Save Update
+                                  </button>
+                                </div>
                               </div>
-                              <div>
-                                <label className="block font-medium mb-1">Courier</label>
-                                <input
-                                  value={ordCourier}
-                                  onChange={(e) => setOrdCourier(e.target.value)}
-                                  placeholder="e.g., Delhivery"
-                                  className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-medium mb-1">AWB / Tracking ID</label>
-                                <input
-                                  value={ordTracking}
-                                  onChange={(e) => setOrdTracking(e.target.value)}
-                                  className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2 font-mono"
-                                />
-                              </div>
-                              <div>
-                                <label className="block font-medium mb-1">Private Cost (₹)</label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={ordCost}
-                                  onChange={(e) => setOrdCost(e.target.value)}
-                                  className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
-                                />
-                              </div>
-                              <div className="sm:col-span-3">
-                                <label className="block font-medium mb-1">Internal Partner Note</label>
-                                <input
-                                  value={ordNote}
-                                  onChange={(e) => setOrdNote(e.target.value)}
-                                  placeholder="Private dispatch note"
-                                  className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
-                                />
-                              </div>
-                              <div className="flex items-end">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSaveOrder(order)}
-                                  className="w-full py-2 bg-black text-white font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
-                                >
-                                  Save Update
-                                </button>
-                              </div>
+                              {ordError && (
+                                <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                                  {ordError}
+                                </p>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1211,8 +1661,13 @@ export function AdminView({
                   <button
                     type="button"
                     onClick={() => {
-                      exportCustomersToExcel(filteredCustomers);
-                      showNotice('Exported Fashion612-Customers.xlsx');
+                      exportCustomersToExcel(
+                        filteredCustomers,
+                        orders,
+                        partnerNamesRef,
+                        `Customers-${activeAdminLabelSlug}`
+                      );
+                      showNotice(`Exported Fashion612-Customers-${activeAdminLabelSlug}.xlsx`);
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#2D6A4F] text-white text-xs font-semibold hover:bg-[#23543E] transition-colors cursor-pointer shrink-0"
                   >
@@ -1221,16 +1676,19 @@ export function AdminView({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2.5 bg-white border border-[#E6E2DA] px-3 py-2 max-w-md">
-                  <Search className="w-4 h-4 text-[#5C564E] shrink-0" />
-                  <input
-                    type="search"
-                    value={customerSearch}
-                    onChange={(e) => setCustomerSearch(e.target.value)}
-                    placeholder="Search by name, mobile, city, email, or PIN..."
-                    aria-label="Search registered customers"
-                    className="flex-1 text-xs bg-transparent focus:outline-none text-[#111111]"
-                  />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {renderAdminCategoryFilter()}
+                  <div className="flex items-center gap-2.5 bg-white border border-[#E6E2DA] px-3 py-2 flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-[#5C564E] shrink-0" />
+                    <input
+                      type="search"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="Search by name, mobile, city, email, or PIN..."
+                      aria-label="Search registered customers"
+                      className="flex-1 text-xs bg-transparent focus:outline-none text-[#111111]"
+                    />
+                  </div>
                 </div>
 
                 <div className="bg-white border border-[#E6E2DA] overflow-x-auto">
@@ -1238,6 +1696,7 @@ export function AdminView({
                     <thead className="border-b border-[#E6E2DA] bg-[#F3F1EC] text-[#5C564E]">
                       <tr>
                         <th className="py-3 px-4 font-medium">Customer</th>
+                        <th className="py-3 px-3 font-medium">Admin Owner(s)</th>
                         <th className="py-3 px-3 font-medium">Mobile No.</th>
                         <th className="py-3 px-3 font-medium">Full Address</th>
                         <th className="py-3 px-3 font-medium">City / State / PIN</th>
@@ -1248,40 +1707,52 @@ export function AdminView({
                     <tbody className="divide-y divide-[#E6E2DA]">
                       {filteredCustomers.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="py-8 text-center text-[#5C564E]">
-                            No registered customers match your search yet.
+                          <td colSpan={7} className="py-8 text-center text-[#5C564E]">
+                            No registered customers match this filter yet.
                           </td>
                         </tr>
                       ) : (
-                        filteredCustomers.map((c) => (
-                          <tr key={c.userId}>
-                            <td className="py-3 px-4">
-                              <div className="font-medium text-[#111111]">{c.displayName}</div>
-                              <div className="text-[11px] text-[#5C564E]">{c.email}</div>
-                            </td>
-                            <td className="py-3 px-3 font-mono">{c.phone || '—'}</td>
-                            <td className="py-3 px-3 max-w-[240px] text-[#3B3630]">
-                              {c.address || '—'}
-                            </td>
-                            <td className="py-3 px-3 text-[#3B3630]">
-                              {[c.city, c.state, c.pincode].filter(Boolean).join(', ') || '—'}
-                            </td>
-                            <td className="py-3 px-3">
-                              <span
-                                className={
-                                  c.termsAccepted
-                                    ? 'text-[#2D6A4F] font-semibold'
-                                    : 'text-[#A68232]'
-                                }
-                              >
-                                {c.termsAccepted ? 'Yes' : 'Pending'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 whitespace-nowrap text-[#5C564E]">
-                              {formatOrderDate(c.createdAt)}
-                            </td>
-                          </tr>
-                        ))
+                        filteredCustomers.map((c) => {
+                          const cAdmins = Array.from(getCustomerAdminIds(c.userId));
+                          const cAdminText =
+                            cAdmins.length > 0
+                              ? cAdmins
+                                  .map((id) => (id === 'partner2' ? partner2Label : partner1Label))
+                                  .join(', ')
+                              : 'Unassigned';
+                          return (
+                            <tr key={c.userId}>
+                              <td className="py-3 px-4">
+                                <div className="font-medium text-[#111111]">{c.displayName}</div>
+                                <div className="text-[11px] text-[#5C564E]">{c.email}</div>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap font-medium text-[#111111]">
+                                {cAdminText}
+                              </td>
+                              <td className="py-3 px-3 font-mono">{c.phone || '—'}</td>
+                              <td className="py-3 px-3 max-w-[240px] text-[#3B3630]">
+                                {c.address || '—'}
+                              </td>
+                              <td className="py-3 px-3 text-[#3B3630]">
+                                {[c.city, c.state, c.pincode].filter(Boolean).join(', ') || '—'}
+                              </td>
+                              <td className="py-3 px-3">
+                                <span
+                                  className={
+                                    c.termsAccepted
+                                      ? 'text-[#2D6A4F] font-semibold'
+                                      : 'text-[#A68232]'
+                                  }
+                                >
+                                  {c.termsAccepted ? 'Yes' : 'Pending'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap text-[#5C564E]">
+                                {formatOrderDate(c.createdAt)}
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1711,28 +2182,126 @@ export function AdminView({
                 {/* Public Storefront Config */}
                 <form
                   onSubmit={handleSaveStoreSettings}
-                  className="bg-white border border-[#E6E2DA] p-6 space-y-4"
+                  className="bg-white border border-[#E6E2DA] p-6 space-y-5"
                 >
-                  <h2 className="font-display text-2xl text-[#111111]">
-                    Contact, UPI &amp; Shipping
-                  </h2>
+                  <div>
+                    <h2 className="font-display text-2xl text-[#111111]">
+                      Partner Contacts, Social Media, UPI &amp; Shipping
+                    </h2>
+                    <p className="text-xs text-[#5C564E] mt-1">
+                      Leave any social media field blank to hide its icon and link completely from the website.
+                    </p>
+                  </div>
+
+                  {/* Both Admin Partner Numbers */}
+                  <div className="bg-[#F3F1EC] p-4 space-y-3 text-xs">
+                    <p className="font-semibold text-[#111111]">
+                      Both Partners&apos; WhatsApp / Phone Numbers
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium mb-1">Partner 1 Name</label>
+                        <input
+                          value={cfgP1Name}
+                          onChange={(e) => setCfgP1Name(e.target.value)}
+                          placeholder="Partner 1"
+                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Partner 1 WhatsApp / Phone</label>
+                        <input
+                          value={cfgP1Phone}
+                          onChange={(e) => setCfgP1Phone(e.target.value)}
+                          placeholder="919876543210"
+                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Partner 2 Name</label>
+                        <input
+                          value={cfgP2Name}
+                          onChange={(e) => setCfgP2Name(e.target.value)}
+                          placeholder="Partner 2"
+                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Partner 2 WhatsApp / Phone</label>
+                        <input
+                          value={cfgP2Phone}
+                          onChange={(e) => setCfgP2Phone(e.target.value)}
+                          placeholder="919XXXXXXXXX"
+                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Optional Social Media Profiles */}
+                  <div className="border border-[#E6E2DA] p-4 space-y-3 text-xs">
+                    <p className="font-semibold text-[#111111]">
+                      Social Media Links (Optional — Blank fields stay hidden)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium mb-1">Instagram Handle or Profile URL</label>
+                        <input
+                          value={cfgIg}
+                          onChange={(e) => setCfgIg(e.target.value)}
+                          placeholder="Leave blank to hide Instagram"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Facebook Page URL</label>
+                        <input
+                          value={cfgFb}
+                          onChange={(e) => setCfgFb(e.target.value)}
+                          placeholder="Leave blank to hide Facebook"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">YouTube Channel URL</label>
+                        <input
+                          value={cfgYt}
+                          onChange={(e) => setCfgYt(e.target.value)}
+                          placeholder="Leave blank to hide YouTube"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-medium mb-1">Other Label</label>
+                          <input
+                            value={cfgOtherLabel}
+                            onChange={(e) => setCfgOtherLabel(e.target.value)}
+                            placeholder="e.g., Telegram"
+                            className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-medium mb-1">Other URL</label>
+                          <input
+                            value={cfgOtherUrl}
+                            onChange={(e) => setCfgOtherUrl(e.target.value)}
+                            placeholder="https://..."
+                            className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                     <div>
-                      <label className="block font-medium mb-1">Business WhatsApp Number</label>
+                      <label className="block font-medium mb-1">Default Business WhatsApp Number</label>
                       <input
                         value={cfgWa}
                         onChange={(e) => setCfgWa(e.target.value)}
                         placeholder="919876543210"
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-1">Instagram Handle</label>
-                      <input
-                        value={cfgIg}
-                        onChange={(e) => setCfgIg(e.target.value)}
-                        placeholder="@fashion612.in"
-                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
                       />
                     </div>
                     <div>
@@ -1744,27 +2313,25 @@ export function AdminView({
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm font-mono"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block font-medium mb-1">Shipping Fee (₹)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={cfgShipFee}
-                          onChange={(e) => setCfgShipFee(e.target.value)}
-                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-medium mb-1">Free Above (₹)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={cfgFreeMin}
-                          onChange={(e) => setCfgFreeMin(e.target.value)}
-                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                        />
-                      </div>
+                    <div>
+                      <label className="block font-medium mb-1">Shipping Fee (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cfgShipFee}
+                        onChange={(e) => setCfgShipFee(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Free Shipping Above (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cfgFreeMin}
+                        onChange={(e) => setCfgFreeMin(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
+                      />
                     </div>
                   </div>
                   <div className="text-xs">
@@ -1792,7 +2359,7 @@ export function AdminView({
                   <h2 className="font-display text-2xl text-[#111111]">
                     Two-Partner Profit Split
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                     <input
                       placeholder="Partner 1 Name"
                       value={partners.partnerOneName}
@@ -1808,6 +2375,14 @@ export function AdminView({
                         setPartners((p) => ({ ...p, partnerOneEmail: e.target.value }))
                       }
                       className="border border-[#E6E2DA] px-3 py-2 text-sm"
+                    />
+                    <input
+                      placeholder="Partner 1 Phone"
+                      value={partners.partnerOnePhone || ''}
+                      onChange={(e) =>
+                        setPartners((p) => ({ ...p, partnerOnePhone: e.target.value }))
+                      }
+                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
                     />
                     <input
                       type="number"
@@ -1839,6 +2414,14 @@ export function AdminView({
                         setPartners((p) => ({ ...p, partnerTwoEmail: e.target.value }))
                       }
                       className="border border-[#E6E2DA] px-3 py-2 text-sm"
+                    />
+                    <input
+                      placeholder="Partner 2 Phone"
+                      value={partners.partnerTwoPhone || ''}
+                      onChange={(e) =>
+                        setPartners((p) => ({ ...p, partnerTwoPhone: e.target.value }))
+                      }
+                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
                     />
                     <input
                       readOnly

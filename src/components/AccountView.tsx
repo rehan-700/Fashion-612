@@ -438,12 +438,17 @@ export function AccountView({
                     )}
 
                     {(order.courierName || order.trackingId) && (
-                      <div className="flex items-center gap-2 text-xs text-[#111111] bg-[#F3F1EC] px-3 py-2 mt-4">
-                        <Truck className="w-3.5 h-3.5 text-[#A68232]" />
-                        <span>
-                          {order.courierName || 'Courier'}
-                          {order.trackingId ? ` · AWB: ${order.trackingId}` : ''}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#111111] bg-[#F3F1EC] px-3 py-2.5 mt-4">
+                        <div className="flex items-center gap-2">
+                          <Truck className="w-3.5 h-3.5 text-[#A68232] shrink-0" />
+                          <span>
+                            {order.courierName ? `${order.courierName} · ` : ''}
+                            Tracking Code:{' '}
+                            <span className="font-mono font-semibold text-[#111111] select-all">
+                              {order.trackingId || 'Pending'}
+                            </span>
+                          </span>
+                        </div>
                       </div>
                     )}
 

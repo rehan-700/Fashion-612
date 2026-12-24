@@ -54,8 +54,10 @@ service cloud.firestore {
     }
 
     function isSafeImageUrl(url) {
-      return url is string && url.size() >= 1 && url.size() <= 1000
-        && url.matches('^(https://|http://|/).*');
+      return url is string && (
+        (url.size() >= 1 && url.size() <= 1000 && url.matches('^(https://|http://|/).*'))
+        || (url.size() >= 32 && url.size() <= 250000 && url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+      );
     }
 
     // -------------------------------------------------------------------------
@@ -68,8 +70,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'sku', 'name', 'category', 'description', 'fabric', 'care', 'color',
-          'price', 'mrp', 'stock', 'sizes', 'imageUrl', 'badge', 'featured', 'active',
-          'ratingAvg', 'ratingCount', 'createdAt', 'updatedAt'
+          'price', 'mrp', 'stock', 'sizes', 'imageUrl', 'imageUrls',
+          'uploadedByAdminId', 'uploadedByName', 'uploadedByPhone',
+          'badge', 'featured', 'active', 'ratingAvg', 'ratingCount', 'createdAt', 'updatedAt'
         ])
         && isValidOptionalString(data, 'id', 64)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 32
@@ -80,11 +83,15 @@ service cloud.firestore {
         && isValidOptionalString(data, 'care', 200)
         && isValidOptionalString(data, 'color', 60)
         && isValidOptionalString(data, 'badge', 32)
+        && (!( 'uploadedByAdminId' in data ) || data.uploadedByAdminId in ['partner1', 'partner2'])
+        && isValidOptionalString(data, 'uploadedByName', 80)
+        && isValidOptionalString(data, 'uploadedByPhone', 20)
         && data.price is number && data.price > 0 && data.price <= 500000
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
         && data.stock is number && data.stock >= 0 && data.stock <= 10000
         && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 10 && data.sizes[0] is string
         && isSafeImageUrl(data.imageUrl)
+        && (!( 'imageUrls' in data ) || (data.imageUrls is list && data.imageUrls.size() >= 1 && data.imageUrls.size() <= 7 && isSafeImageUrl(data.imageUrls[0])))
         && data.featured is bool
         && data.active is bool
         && (!( 'ratingAvg' in data ) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
@@ -146,7 +153,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'orderNumber', 'userId', 'customerEmail', 'customerName', 'phone',
-          'address', 'city', 'state', 'pincode', 'items', 'subtotal',
+          'address', 'city', 'state', 'pincode', 'items', 'assignedAdmins', 'subtotal',
           'shippingFee', 'discount', 'couponCode', 'total', 'paymentMethod',
           'paymentRef', 'status', 'courierName', 'trackingId',
           'termsAccepted', 'createdAt', 'updatedAt'
@@ -161,6 +168,7 @@ service cloud.firestore {
         && data.state is string && data.state.size() >= 2 && data.state.size() <= 80
         && isValidPincode(data.pincode)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map
+        && (!( 'assignedAdmins' in data ) || (data.assignedAdmins is list && data.assignedAdmins.size() <= 2))
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 5000000
         && data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 5000
         && data.discount is number && data.discount >= 0 && data.discount <= data.subtotal + 1
@@ -200,9 +208,21 @@ service cloud.firestore {
 
     function isValidStorePublicConfig(data) {
       return data.keys().hasAll(['whatsappNumber', 'instagramHandle', 'upiId', 'shippingFee', 'freeShippingThreshold', 'updatedAt'])
-        && data.keys().hasOnly(['whatsappNumber', 'instagramHandle', 'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold', 'updatedAt'])
+        && data.keys().hasOnly([
+          'whatsappNumber', 'partnerOneName', 'partnerOnePhone', 'partnerTwoName', 'partnerTwoPhone',
+          'instagramHandle', 'facebookUrl', 'youtubeUrl', 'otherSocialLabel', 'otherSocialUrl',
+          'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold', 'updatedAt'
+        ])
         && data.whatsappNumber is string && data.whatsappNumber.size() <= 20
-        && data.instagramHandle is string && data.instagramHandle.size() <= 60
+        && isValidOptionalString(data, 'partnerOneName', 80)
+        && isValidOptionalString(data, 'partnerOnePhone', 20)
+        && isValidOptionalString(data, 'partnerTwoName', 80)
+        && isValidOptionalString(data, 'partnerTwoPhone', 20)
+        && data.instagramHandle is string && data.instagramHandle.size() <= 200
+        && isValidOptionalString(data, 'facebookUrl', 240)
+        && isValidOptionalString(data, 'youtubeUrl', 240)
+        && isValidOptionalString(data, 'otherSocialLabel', 40)
+        && isValidOptionalString(data, 'otherSocialUrl', 240)
         && data.upiId is string && data.upiId.size() <= 80
         && isValidOptionalString(data, 'announcement', 160)
         && data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 1000
@@ -260,14 +280,16 @@ service cloud.firestore {
           'partnerTwoName', 'partnerTwoEmail', 'partnerTwoSplit', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'partnerOneName', 'partnerOneEmail', 'partnerOneSplit',
-          'partnerTwoName', 'partnerTwoEmail', 'partnerTwoSplit', 'updatedAt'
+          'partnerOneName', 'partnerOneEmail', 'partnerOnePhone', 'partnerOneSplit',
+          'partnerTwoName', 'partnerTwoEmail', 'partnerTwoPhone', 'partnerTwoSplit', 'updatedAt'
         ])
         && data.partnerOneName is string && data.partnerOneName.size() <= 80
         && data.partnerOneEmail is string && data.partnerOneEmail.size() <= 160
+        && isValidOptionalString(data, 'partnerOnePhone', 20)
         && data.partnerOneSplit is number && data.partnerOneSplit >= 0 && data.partnerOneSplit <= 100
         && data.partnerTwoName is string && data.partnerTwoName.size() <= 80
         && data.partnerTwoEmail is string && data.partnerTwoEmail.size() <= 160
+        && isValidOptionalString(data, 'partnerTwoPhone', 20)
         && data.partnerTwoSplit is number && data.partnerTwoSplit >= 0 && data.partnerTwoSplit <= 100
         && (data.partnerOneSplit + data.partnerTwoSplit) == 100
         && data.updatedAt is timestamp;
@@ -375,7 +397,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (isOwner(existing().userId) || isAdmin());
       allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
-      allow create: if isVerified() && isValidId(orderId) && isValidOrder(incoming())
+      allow create: if isVerified() && !isAdmin() && isValidId(orderId) && isValidOrder(incoming())
         && incoming().userId == request.auth.uid
         && incoming().customerEmail == request.auth.token.email.lower()
         && incoming().phone.matches('^[0-9]{10,12}$')
@@ -386,7 +408,7 @@ service cloud.firestore {
         && incoming().status == 'placed'
         && incoming().termsAccepted == true
         && !('courierName' in incoming())
-        && !('trackingId' in incoming())
+        && (!( 'trackingId' in incoming() ) || incoming().trackingId.matches('^F612-TRK-[0-9]{8}-[A-HJ-NP-Z2-9]{6,8}$'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isValidOrder(incoming()) && (

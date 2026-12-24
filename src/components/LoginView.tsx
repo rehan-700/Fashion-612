@@ -1,24 +1,32 @@
-import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Shield, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { StoreSiteTexts } from '../types';
 import { BrandLogo } from './BrandLogo';
 
 interface LoginViewProps {
   isSignedIn: boolean;
+  isAdmin: boolean;
+  userEmail?: string;
   siteTexts: StoreSiteTexts;
   externalError?: string;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
   onSignInRedirect: () => Promise<void>;
+  onSignOut: () => Promise<void>;
+  onOpenAdmin: () => void;
   onBack: () => void;
   onGoAccount: () => void;
 }
 
 export function LoginView({
   isSignedIn,
+  isAdmin,
+  userEmail,
   siteTexts,
   externalError,
   onSignInGoogle,
   onSignInRedirect,
+  onSignOut,
+  onOpenAdmin,
   onBack,
   onGoAccount,
 }: LoginViewProps) {
@@ -78,15 +86,39 @@ export function LoginView({
           </button>
 
           <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#111111] mb-2">
-            {isSignedIn ? 'You are signed in' : siteTexts.loginHeading}
+            {isSignedIn && isAdmin
+              ? 'Partner Admin Account'
+              : isSignedIn
+              ? 'You are signed in'
+              : siteTexts.loginHeading}
           </h1>
           <p className="text-sm text-[#5C564E] mb-8 leading-relaxed">
-            {isSignedIn
+            {isSignedIn && isAdmin
+              ? `${userEmail || 'This email'} is registered as a Fashion 612 Admin email. Admin accounts can only access the Partner Admin panel and cannot be used for customer shopping or orders.`
+              : isSignedIn
               ? 'Access your order history, saved shipping details, and wishlist.'
               : siteTexts.loginSubtitle}
           </p>
 
-          {isSignedIn ? (
+          {isSignedIn && isAdmin ? (
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="w-full py-3.5 bg-black text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+              >
+                <Shield className="w-4 h-4" />
+                <span>Open Partner Admin Panel</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full py-2.5 border border-[#E6E2DA] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+              >
+                Sign Out &amp; Use a Customer Account
+              </button>
+            </div>
+          ) : isSignedIn ? (
             <button
               type="button"
               onClick={onGoAccount}
@@ -137,6 +169,10 @@ export function LoginView({
                   Popup blocked on phone? Use Redirect Sign-In
                 </button>
               )}
+
+              <p className="text-[11px] text-[#5C564E] text-center pt-1">
+                Partner Admins: sign in with your authorized partner email to open the Admin panel automatically. Admin emails cannot shop on the customer side.
+              </p>
             </div>
           )}
 

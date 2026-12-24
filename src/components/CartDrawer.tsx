@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Minus,
   Plus,
+  Shield,
   ShieldCheck,
   ShoppingBag,
   Tag,
@@ -42,14 +43,19 @@ import {
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
+  directItem?: CartItem | null;
+  initialStep?: 'bag' | 'checkout';
   storeConfig: StorePublicConfig;
   siteTexts: StoreSiteTexts;
   user: User | null;
+  isAdmin: boolean;
   profile: UserProfile | null;
   onClose: () => void;
   onUpdateQty: (productId: string, size: string, delta: number) => void;
   onRemoveItem: (productId: string, size: string) => void;
   onClearCart: () => void;
+  onOpenAdmin: () => void;
+  onSignOut: () => Promise<void>;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
   onSignInRedirect: () => Promise<void>;
   onProfileSaved: (updated: UserProfile) => void;
@@ -62,21 +68,26 @@ type DrawerStep = 'bag' | 'checkout' | 'confirmed';
 export function CartDrawer({
   open,
   items,
+  directItem = null,
+  initialStep = 'bag',
   storeConfig,
   siteTexts,
   user,
+  isAdmin,
   profile,
   onClose,
   onUpdateQty,
   onRemoveItem,
   onClearCart,
+  onOpenAdmin,
+  onSignOut,
   onSignInGoogle,
   onSignInRedirect,
   onProfileSaved,
   onOrderPlaced,
   onViewOrders,
 }: CartDrawerProps) {
-  const [step, setStep] = useState<DrawerStep>('bag');
+  const [step, setStep] = useState<DrawerStep>(directItem ? 'checkout' : initialStep);
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [couponMsg, setCouponMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -100,15 +111,23 @@ export function CartDrawer({
   const [placing, setPlacing] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
+  const activeItems = directItem ? [directItem] : items;
+
   useEffect(() => {
     if (open) {
       setFormError('');
       setAuthError('');
-      if (step === 'confirmed' && items.length > 0) {
-        setStep('bag');
+      if (directItem) {
+        setStep('checkout');
+      } else if (step === 'confirmed' && items.length > 0) {
+        setStep(initialStep);
+      } else if (initialStep === 'checkout' && step === 'bag') {
+        setStep('checkout');
       }
     }
-  }, [open, step, items.length]);
+    // Intentionally reset step when drawer opens or direct buy target changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, directItem, initialStep]);
 
   useEffect(() => {
     if (user) {
@@ -134,7 +153,7 @@ export function CartDrawer({
   if (!open) return null;
 
   const totals = calculateCartTotals(
-    items,
+    activeItems,
     appliedCoupon,
     storeConfig.shippingFee,
     storeConfig.freeShippingThreshold
@@ -178,6 +197,10 @@ export function CartDrawer({
       setFormError('Please sign in / sign up with Google before placing an order.');
       return;
     }
+    if (isAdmin) {
+      setFormError('Admin emails can only be used in the Partner Admin panel, not for customer orders.');
+      return;
+    }
     if (fullName.trim().length < 2) {
       setFormError('Please enter your full name.');
       return;
@@ -208,7 +231,7 @@ export function CartDrawer({
     setPlacing(true);
     const orderNumber = generateOrderNumber();
     const cleanPhone = normalizePhoneDigits(phone);
-    const orderItems = items.map((i) => ({
+    const orderItems = activeItems.map((i) => ({
       productId: i.productId,
       sku: i.sku,
       name: i.name,
@@ -216,10 +239,13 @@ export function CartDrawer({
       price: i.price,
       quantity: i.quantity,
       imageUrl: i.imageUrl,
+      ...(i.uploadedByAdminId ? { uploadedByAdminId: i.uploadedByAdminId } : {}),
+      ...(i.uploadedByName ? { uploadedByName: i.uploadedByName } : {}),
+      ...(i.uploadedByPhone ? { uploadedByPhone: i.uploadedByPhone } : {}),
     }));
 
     try {
-      const orderId = await createCustomerOrder({
+      const { orderId, trackingId, assignedAdmins } = await createCustomerOrder({
         orderNumber,
         userId: user.uid,
         customerEmail: user.email || '',
@@ -267,6 +293,7 @@ export function CartDrawer({
       const created: Order = {
         id: orderId,
         orderNumber,
+        trackingId,
         userId: user.uid,
         customerEmail: user.email || '',
         customerName: fullName.trim(),
@@ -276,6 +303,7 @@ export function CartDrawer({
         state: stateName,
         pincode: pincode.trim(),
         items: orderItems,
+        ...(assignedAdmins.length > 0 ? { assignedAdmins } : {}),
         subtotal: totals.subtotal,
         shippingFee: totals.shippingFee,
         discount: totals.discount,
@@ -289,7 +317,9 @@ export function CartDrawer({
 
       setConfirmedOrder(created);
       onOrderPlaced(created);
-      onClearCart();
+      if (!directItem) {
+        onClearCart();
+      }
       setAppliedCoupon(null);
       setCouponInput('');
       setCouponMsg(null);
@@ -315,7 +345,7 @@ export function CartDrawer({
         {/* Drawer Header */}
         <div className="px-5 py-4 bg-black text-white flex items-center justify-between border-b border-white/10">
           <div className="flex items-center gap-2.5">
-            {step === 'checkout' && (
+            {step === 'checkout' && !directItem && (
               <button
                 type="button"
                 onClick={() => setStep('bag')}
@@ -329,7 +359,9 @@ export function CartDrawer({
               {step === 'bag'
                 ? `Shopping Bag (${totals.itemCount})`
                 : step === 'checkout'
-                ? 'Secure Checkout'
+                ? directItem
+                  ? 'Direct Buy Checkout'
+                  : 'Secure Checkout'
                 : 'Order Confirmed'}
             </h2>
           </div>
@@ -567,8 +599,61 @@ export function CartDrawer({
                   <strong className="text-[#111111]">Privacy Promise:</strong> Your name, mobile number, and full delivery address are visible only to Fashion 612 admins and used strictly to ship your order.
                 </div>
               </div>
+            ) : isAdmin ? (
+              <div className="bg-white border border-[#E6E2DA] p-5 text-center space-y-4">
+                <div className="w-11 h-11 mx-auto bg-black text-[#DFBE6F] flex items-center justify-center">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-2xl text-[#111111] mb-1">
+                    Admin Email Cannot Order
+                  </h3>
+                  <p className="text-xs text-[#5C564E] leading-relaxed">
+                    <strong>{user.email}</strong> is registered as a Fashion 612 Admin email. Please sign out and sign in with a separate customer Google account to buy products.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAdmin();
+                  }}
+                  className="w-full py-3 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                >
+                  Open Partner Admin
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="w-full py-2.5 border border-[#E6E2DA] bg-[#FAF9F6] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+                >
+                  Sign Out &amp; Use Customer Account
+                </button>
+              </div>
             ) : (
               <form id="checkout-form" onSubmit={handlePlaceOrder} className="space-y-4">
+                {directItem && (
+                  <div className="bg-white border border-[#E6E2DA] p-3 flex items-center gap-3">
+                    <img
+                      src={directItem.imageUrl}
+                      alt={directItem.name}
+                      referrerPolicy="no-referrer"
+                      className="w-14 h-16 object-cover object-top bg-[#F3F1EC] shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[10px] uppercase tracking-wider text-[#A68232] font-semibold">
+                        Direct Purchase
+                      </p>
+                      <p className="text-xs font-semibold text-[#111111] truncate">
+                        {directItem.name}
+                      </p>
+                      <p className="text-[11px] text-[#5C564E] tabular-nums">
+                        Size: {directItem.size} · Qty: {directItem.quantity} · {formatINR(directItem.price)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-[#FFF9ED] border border-[#C9A24B]/50 px-3 py-2.5 flex items-start gap-2 text-[11px] text-[#3B3630]">
                   <ShieldCheck className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
                   <span>
@@ -823,6 +908,14 @@ export function CartDrawer({
             </p>
 
             <div className="w-full bg-white border border-[#E6E2DA] p-4 text-left text-xs space-y-2 mb-6 tabular-nums">
+              {confirmedOrder.trackingId && (
+                <div className="flex justify-between gap-2 pb-2 border-b border-[#E6E2DA]">
+                  <span className="text-[#5C564E]">Unique Tracking Code</span>
+                  <span className="font-mono font-semibold text-[#A68232] select-all">
+                    {confirmedOrder.trackingId}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-[#5C564E]">Payment</span>
                 <span className="font-medium text-[#111111]">{confirmedOrder.paymentMethod}</span>

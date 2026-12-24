@@ -9,10 +9,14 @@ import {
   emailToInviteId,
   formatINR,
   generateOrderNumber,
+  generateTrackingCode,
   isSafeImageUrl,
   isValidIndianPhone,
   isValidIndianPincode,
+  isValidTrackingCode,
+  normalizeInstagramUrl,
   normalizePhoneDigits,
+  normalizeSafeExternalUrl,
   sanitizeSpreadsheetCell,
 } from './commerce';
 import { CartItem, Coupon } from '../types';
@@ -182,4 +186,38 @@ test('generateOrderNumber emits collision-resistant Fashion 612 IDs', () => {
   const id2 = generateOrderNumber(new Date('2026-06-01'));
   assert.match(id1, /^F612-2026-[A-HJ-NP-Z2-9]{6}$/);
   assert.notEqual(id1, id2);
+});
+
+test('isSafeImageUrl allows compressed raster base64 images and rejects SVG/HTML/oversized', () => {
+  assert.equal(isSafeImageUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
+  assert.equal(isSafeImageUrl('data:image/webp;base64,UklGRh4AAABXRUJQ'), true);
+  assert.equal(isSafeImageUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isSafeImageUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isSafeImageUrl(`data:image/jpeg;base64,${'A'.repeat(250001)}`), false);
+});
+
+test('normalizeInstagramUrl and normalizeSafeExternalUrl return null when blank or unsafe', () => {
+  assert.equal(normalizeInstagramUrl(''), null);
+  assert.equal(normalizeInstagramUrl('   '), null);
+  assert.equal(normalizeInstagramUrl('@fashion612.in'), 'https://instagram.com/fashion612.in');
+  assert.equal(
+    normalizeInstagramUrl('https://www.instagram.com/fashion612.in/'),
+    'https://www.instagram.com/fashion612.in/'
+  );
+  assert.equal(normalizeSafeExternalUrl(''), null);
+  assert.equal(normalizeSafeExternalUrl('javascript:alert(1)'), null);
+  assert.equal(normalizeSafeExternalUrl('https://youtube.com/@fashion612'), 'https://youtube.com/@fashion612');
+});
+
+test('generateTrackingCode produces unique valid tracking codes without duplicates', () => {
+  const seen = new Set<string>();
+  const fixedDate = new Date('2026-12-25');
+  for (let i = 0; i < 50; i += 1) {
+    const code = generateTrackingCode(seen, fixedDate);
+    assert.equal(isValidTrackingCode(code), true);
+    assert.ok(code.startsWith('F612-TRK-20261225-'));
+    assert.equal(seen.has(code), false);
+    seen.add(code);
+  }
+  assert.equal(isValidTrackingCode('INVALID-CODE'), false);
 });

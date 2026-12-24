@@ -84,7 +84,15 @@ export const INDIAN_STATES = [
 
 export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
   whatsappNumber: '919876543210',
-  instagramHandle: '@fashion612.in',
+  partnerOneName: 'Partner 1',
+  partnerOnePhone: '919876543210',
+  partnerTwoName: 'Partner 2',
+  partnerTwoPhone: '',
+  instagramHandle: '',
+  facebookUrl: '',
+  youtubeUrl: '',
+  otherSocialLabel: '',
+  otherSocialUrl: '',
   upiId: 'fashion612@upi',
   announcement: 'Free shipping above ₹999 · COD & UPI available',
   shippingFee: 79,
@@ -133,9 +141,11 @@ export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
 export const DEFAULT_PARTNER_SETTINGS: PartnerSettings = {
   partnerOneName: 'Partner 1',
   partnerOneEmail: PRIMARY_ADMIN_EMAIL,
+  partnerOnePhone: '919876543210',
   partnerOneSplit: 50,
   partnerTwoName: 'Partner 2',
   partnerTwoEmail: '',
+  partnerTwoPhone: '',
   partnerTwoSplit: 50,
 };
 

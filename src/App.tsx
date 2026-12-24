@@ -110,6 +110,10 @@ function FashionStoreApp() {
     readStoredJson<CartItem[]>(CART_STORAGE_KEY, [])
   );
   const [cartOpen, setCartOpen] = useState(false);
+  const [directBuyItem, setDirectBuyItem] = useState<CartItem | null>(null);
+  const [cartInitialStep, setCartInitialStep] = useState<'bag' | 'checkout'>('bag');
+  const [gateDismissed, setGateDismissed] = useState(false);
+  const [gateIntentMessage, setGateIntentMessage] = useState('');
   const [wishlistIds, setWishlistIds] = useState<string[]>(() =>
     readStoredJson<string[]>(WISHLIST_STORAGE_KEY, [])
   );
@@ -210,6 +214,25 @@ function FashionStoreApp() {
     });
     return unsub;
   }, []);
+
+  // Resume pending direct "Buy Now" once a customer signs in with a completed profile
+  useEffect(() => {
+    if (!directBuyItem || !authReady || !user || !profileReady || isAdmin || cartOpen) return;
+    const isComplete = Boolean(
+      (profile?.displayName || '').trim().length >= 2 &&
+        (profile?.phone || '').replace(/\D/g, '').length >= 10 &&
+        (profile?.address || '').trim().length >= 6 &&
+        (profile?.city || '').trim().length >= 2 &&
+        /^[1-9][0-9]{5}$/.test((profile?.pincode || '').trim()) &&
+        profile?.termsAccepted === true
+    );
+    if (isComplete) {
+      setGateDismissed(true);
+      setGateIntentMessage('');
+      setCartInitialStep('checkout');
+      setCartOpen(true);
+    }
+  }, [directBuyItem, authReady, user, profileReady, profile, isAdmin, cartOpen]);
 
   // Persist guest cart, wishlist & delivery PIN locally
   useEffect(() => {
@@ -345,13 +368,16 @@ function FashionStoreApp() {
           !userProf?.address ||
           !userProf?.pincode ||
           !userProf?.termsAccepted;
-        if (view === 'login') {
-          if (adminFlag) {
-            setView('admin');
-          } else {
-            setAccountInitialTab(incomplete ? 'profile' : 'orders');
-            setView('account');
-          }
+        if (adminFlag) {
+          setGateDismissed(true);
+          setGateIntentMessage('');
+          setCartOpen(false);
+          setDirectBuyItem(null);
+          setSelectedProduct(null);
+          setView('admin');
+        } else if (view === 'login') {
+          setAccountInitialTab(incomplete ? 'profile' : 'orders');
+          setView('account');
         }
       }
       return { ok: true };
@@ -378,6 +404,21 @@ function FashionStoreApp() {
     setView('store');
   };
 
+  const buildCartItem = (product: Product, size: string): CartItem => ({
+    productId: product.id,
+    sku: product.sku,
+    name: product.name,
+    category: product.category,
+    size,
+    price: product.price,
+    mrp: product.mrp,
+    quantity: 1,
+    imageUrl: product.imageUrl,
+    ...(product.uploadedByAdminId ? { uploadedByAdminId: product.uploadedByAdminId } : {}),
+    ...(product.uploadedByName ? { uploadedByName: product.uploadedByName } : {}),
+    ...(product.uploadedByPhone ? { uploadedByPhone: product.uploadedByPhone } : {}),
+  });
+
   const handleAddToBag = (product: Product, size: string) => {
     setCart((prev) => {
       const idx = prev.findIndex(
@@ -388,22 +429,28 @@ function FashionStoreApp() {
           i === idx ? { ...item, quantity: Math.min(20, item.quantity + 1) } : item
         );
       }
-      return [
-        ...prev,
-        {
-          productId: product.id,
-          sku: product.sku,
-          name: product.name,
-          category: product.category,
-          size,
-          price: product.price,
-          mrp: product.mrp,
-          quantity: 1,
-          imageUrl: product.imageUrl,
-        },
-      ];
+      return [...prev, buildCartItem(product, size)];
     });
     showToast(`Added ${product.name} (${size}) to bag`);
+  };
+
+  const handleBuyNow = (product: Product, size: string) => {
+    if (isAdmin) {
+      setSelectedProduct(null);
+      setGateIntentMessage('');
+      setGateDismissed(false);
+      return;
+    }
+    const item = buildCartItem(product, size);
+    setSelectedProduct(null);
+    setDirectBuyItem(item);
+    setCartInitialStep('checkout');
+    if (!user) {
+      setGateIntentMessage('Sign in to complete your order directly.');
+      setGateDismissed(false);
+      return;
+    }
+    setCartOpen(true);
   };
 
   const handleUpdateQty = (productId: string, size: string, delta: number) => {
@@ -569,7 +616,11 @@ function FashionStoreApp() {
           setView(next);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        onOpenCart={() => setCartOpen(true)}
+        onOpenCart={() => {
+          setDirectBuyItem(null);
+          setCartInitialStep('bag');
+          setCartOpen(true);
+        }}
         onOpenWishlist={() => openAccountTab('wishlist')}
         onOpenDelivery={handleOpenDelivery}
         onSearchChange={(q) => {
@@ -604,10 +655,14 @@ function FashionStoreApp() {
         {view === 'login' && (
           <LoginView
             isSignedIn={Boolean(user)}
+            isAdmin={isAdmin}
+            userEmail={user?.email || undefined}
             siteTexts={siteTexts}
             externalError={redirectAuthError}
             onSignInGoogle={handleSignInGoogle}
             onSignInRedirect={handleSignInRedirect}
+            onSignOut={handleSignOut}
+            onOpenAdmin={() => setView('admin')}
             onBack={() => setView('store')}
             onGoAccount={() => openAccountTab('profile')}
           />
@@ -1100,24 +1155,39 @@ function FashionStoreApp() {
         isWishlisted={selectedProduct ? wishlistIds.includes(selectedProduct.id) : false}
         onClose={() => setSelectedProduct(null)}
         onAddToBag={handleAddToBag}
+        onBuyNow={handleBuyNow}
         onToggleWishlist={handleToggleWishlist}
         onRequireLogin={() => {
           setSelectedProduct(null);
-          setView('login');
+          setGateIntentMessage('Sign in to post a customer review.');
+          setGateDismissed(false);
         }}
       />
 
       <CartDrawer
         open={cartOpen}
         items={cart}
+        directItem={directBuyItem}
+        initialStep={cartInitialStep}
         storeConfig={storeConfig}
         siteTexts={siteTexts}
         user={user}
+        isAdmin={isAdmin}
         profile={profile}
-        onClose={() => setCartOpen(false)}
+        onClose={() => {
+          setCartOpen(false);
+          setDirectBuyItem(null);
+          setCartInitialStep('bag');
+        }}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
         onClearCart={() => setCart([])}
+        onOpenAdmin={() => {
+          setCartOpen(false);
+          setDirectBuyItem(null);
+          setView('admin');
+        }}
+        onSignOut={handleSignOut}
         onSignInGoogle={handleSignInGoogle}
         onSignInRedirect={handleSignInRedirect}
         onProfileSaved={setProfile}
@@ -1125,23 +1195,46 @@ function FashionStoreApp() {
           setOrdersRefreshKey((n) => n + 1);
           showToast('Order placed! View status in My Orders.');
         }}
-        onViewOrders={() => openAccountTab('orders')}
+        onViewOrders={() => {
+          setDirectBuyItem(null);
+          setCartInitialStep('bag');
+          openAccountTab('orders');
+        }}
       />
 
       <AuthOnboardingGate
+        open={!gateDismissed}
         authReady={authReady}
         user={user}
+        isAdmin={isAdmin}
         profile={profile}
         profileReady={profileReady}
         siteTexts={siteTexts}
+        intentMessage={gateIntentMessage}
         externalError={redirectAuthError}
+        onDismiss={() => {
+          setGateDismissed(true);
+          setGateIntentMessage('');
+          setDirectBuyItem(null);
+        }}
+        onOpenAdmin={() => {
+          setGateDismissed(true);
+          setGateIntentMessage('');
+          setView('admin');
+        }}
         onSignInGoogle={handleSignInGoogle}
         onSignInRedirect={handleSignInRedirect}
         onSignOut={handleSignOut}
         onCompleted={(updated) => {
           setProfile(updated);
           setProfileReady(true);
+          setGateDismissed(true);
+          setGateIntentMessage('');
           showToast('Welcome to Fashion 612!');
+          if (directBuyItem) {
+            setCartInitialStep('checkout');
+            setCartOpen(true);
+          }
         }}
       />
     </div>

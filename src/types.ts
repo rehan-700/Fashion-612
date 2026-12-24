@@ -28,6 +28,10 @@ export interface Product {
   stock: number;
   sizes: string[];
   imageUrl: string;
+  imageUrls?: string[];
+  uploadedByAdminId?: 'partner1' | 'partner2';
+  uploadedByName?: string;
+  uploadedByPhone?: string;
   badge?: string;
   featured: boolean;
   active: boolean;
@@ -64,6 +68,9 @@ export interface CartItem {
   mrp: number;
   quantity: number;
   imageUrl: string;
+  uploadedByAdminId?: 'partner1' | 'partner2';
+  uploadedByName?: string;
+  uploadedByPhone?: string;
 }
 
 export interface OrderItem {
@@ -74,6 +81,9 @@ export interface OrderItem {
   price: number;
   quantity: number;
   imageUrl: string;
+  uploadedByAdminId?: 'partner1' | 'partner2';
+  uploadedByName?: string;
+  uploadedByPhone?: string;
 }
 
 export interface Order {
@@ -88,6 +98,7 @@ export interface Order {
   state: string;
   pincode: string;
   items: OrderItem[];
+  assignedAdmins?: string[];
   subtotal: number;
   shippingFee: number;
   discount: number;
@@ -137,7 +148,15 @@ export interface Coupon {
 
 export interface StorePublicConfig {
   whatsappNumber: string;
+  partnerOneName?: string;
+  partnerOnePhone?: string;
+  partnerTwoName?: string;
+  partnerTwoPhone?: string;
   instagramHandle: string;
+  facebookUrl?: string;
+  youtubeUrl?: string;
+  otherSocialLabel?: string;
+  otherSocialUrl?: string;
   upiId: string;
   announcement?: string;
   shippingFee: number;
@@ -180,9 +199,11 @@ export interface StoreSiteTexts {
 export interface PartnerSettings {
   partnerOneName: string;
   partnerOneEmail: string;
+  partnerOnePhone?: string;
   partnerOneSplit: number;
   partnerTwoName: string;
   partnerTwoEmail: string;
+  partnerTwoPhone?: string;
   partnerTwoSplit: number;
   updatedAt?: unknown;
 }

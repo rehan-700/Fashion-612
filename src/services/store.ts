@@ -39,7 +39,12 @@ import {
   UserProfile,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { emailToInviteId, isSafeImageUrl } from '../utils/commerce';
+import {
+  emailToInviteId,
+  generateTrackingCode,
+  isSafeImageUrl,
+  isValidTrackingCode,
+} from '../utils/commerce';
 
 // -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
@@ -109,9 +114,17 @@ export async function saveStorePublicConfig(
   const path = 'storeConfig/public';
   try {
     await setDoc(doc(db, 'storeConfig', 'public'), {
-      whatsappNumber: config.whatsappNumber.slice(0, 20),
-      instagramHandle: config.instagramHandle.slice(0, 60),
-      upiId: config.upiId.slice(0, 80),
+      whatsappNumber: (config.whatsappNumber || '').trim().slice(0, 20),
+      partnerOneName: (config.partnerOneName || '').trim().slice(0, 80),
+      partnerOnePhone: (config.partnerOnePhone || '').trim().slice(0, 20),
+      partnerTwoName: (config.partnerTwoName || '').trim().slice(0, 80),
+      partnerTwoPhone: (config.partnerTwoPhone || '').trim().slice(0, 20),
+      instagramHandle: (config.instagramHandle || '').trim().slice(0, 200),
+      facebookUrl: (config.facebookUrl || '').trim().slice(0, 240),
+      youtubeUrl: (config.youtubeUrl || '').trim().slice(0, 240),
+      otherSocialLabel: (config.otherSocialLabel || '').trim().slice(0, 40),
+      otherSocialUrl: (config.otherSocialUrl || '').trim().slice(0, 240),
+      upiId: (config.upiId || '').trim().slice(0, 80),
       announcement: (config.announcement || '').slice(0, 160),
       shippingFee: Math.max(0, Math.min(1000, Number(config.shippingFee) || 0)),
       freeShippingThreshold: Math.max(
@@ -201,9 +214,11 @@ export async function savePartnerSettings(
     await setDoc(doc(db, 'storeConfig', 'partners'), {
       partnerOneName: settings.partnerOneName.slice(0, 80),
       partnerOneEmail: settings.partnerOneEmail.trim().toLowerCase().slice(0, 160),
+      partnerOnePhone: (settings.partnerOnePhone || '').trim().slice(0, 20),
       partnerOneSplit: splitOne,
       partnerTwoName: settings.partnerTwoName.slice(0, 80),
       partnerTwoEmail: settings.partnerTwoEmail.trim().toLowerCase().slice(0, 160),
+      partnerTwoPhone: (settings.partnerTwoPhone || '').trim().slice(0, 20),
       partnerTwoSplit: splitTwo,
       updatedAt: serverTimestamp(),
     });
@@ -263,11 +278,20 @@ export async function saveProductAdmin(
 ): Promise<void> {
   const path = `products/${product.id}`;
   const cleanMrp = Math.max(product.price, product.mrp);
-  const safeImg = product.imageUrl.trim().slice(0, 1000);
-  if (!isSafeImageUrl(safeImg)) {
-    throw new Error('Please use a valid http(s) or relative image URL.');
+  const rawGallery = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
+    ? product.imageUrls
+    : [product.imageUrl];
+  const validGallery = rawGallery
+    .map((u) => (u || '').trim())
+    .filter((u) => isSafeImageUrl(u))
+    .slice(0, 7);
+  if (validGallery.length < 1) {
+    throw new Error('Please upload at least 1 valid JPG, PNG, or WebP product photo.');
   }
-  const basePayload = {
+  const safeImg = validGallery[0];
+  const uploadedByAdminId =
+    product.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1';
+  const basePayload: Record<string, unknown> = {
     id: product.id,
     sku: product.sku.trim().slice(0, 32),
     name: product.name.trim().slice(0, 120),
@@ -282,6 +306,10 @@ export async function saveProductAdmin(
     stock: Math.max(0, Math.round(Number(product.stock))),
     sizes: product.sizes.length > 0 ? product.sizes.slice(0, 10) : ['Free Size'],
     imageUrl: safeImg,
+    imageUrls: validGallery,
+    uploadedByAdminId,
+    uploadedByName: (product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')).trim().slice(0, 80),
+    uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
     featured: Boolean(product.featured),
     active: Boolean(product.active),
     ratingAvg: Number(product.ratingAvg ?? 0),
@@ -518,8 +546,9 @@ export async function toggleWishlistDoc(
 // Orders & Order Financials (Admin-Only Cost/Profit)
 // -----------------------------------------------------------------------------
 export async function createCustomerOrder(
-  orderData: Omit<Order, 'id' | 'status' | 'courierName' | 'trackingId' | 'createdAt' | 'updatedAt'>
-): Promise<string> {
+  orderData: Omit<Order, 'id' | 'status' | 'courierName' | 'createdAt' | 'updatedAt'>,
+  existingTrackingCodes: Iterable<string> = []
+): Promise<{ orderId: string; trackingId: string; assignedAdmins: string[] }> {
   let randPart = '';
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
     const bytes = new Uint8Array(6);
@@ -530,9 +559,45 @@ export async function createCustomerOrder(
   }
   const orderId = `ord_${Date.now()}_${randPart}`;
   const path = `orders/${orderId}`;
+  const candidateTracking = (orderData.trackingId || '').trim().toUpperCase();
+  const trackingId = isValidTrackingCode(candidateTracking)
+    ? candidateTracking
+    : generateTrackingCode(existingTrackingCodes);
+
+  const sanitizedItems = orderData.items.slice(0, 30).map((item) => {
+    const clean: Record<string, unknown> = {
+      productId: item.productId,
+      sku: item.sku,
+      name: item.name,
+      size: item.size,
+      price: Math.round(item.price),
+      quantity: Math.round(item.quantity),
+      imageUrl: item.imageUrl.startsWith('data:') ? item.imageUrl.slice(0, 245000) : item.imageUrl.slice(0, 1000),
+    };
+    if (item.uploadedByAdminId === 'partner1' || item.uploadedByAdminId === 'partner2') {
+      clean.uploadedByAdminId = item.uploadedByAdminId;
+    }
+    if (item.uploadedByName) {
+      clean.uploadedByName = item.uploadedByName.trim().slice(0, 80);
+    }
+    if (item.uploadedByPhone) {
+      clean.uploadedByPhone = item.uploadedByPhone.trim().slice(0, 20);
+    }
+    return clean;
+  });
+
+  const adminSet = new Set<string>();
+  for (const item of orderData.items) {
+    if (item.uploadedByAdminId === 'partner1' || item.uploadedByAdminId === 'partner2') {
+      adminSet.add(item.uploadedByAdminId);
+    }
+  }
+  const assignedAdmins = Array.from(adminSet).slice(0, 2);
+
   try {
     const payload: Record<string, unknown> = {
       orderNumber: orderData.orderNumber.slice(0, 32),
+      trackingId,
       userId: orderData.userId,
       customerEmail: orderData.customerEmail.toLowerCase().slice(0, 160),
       customerName: orderData.customerName.trim().slice(0, 100),
@@ -541,7 +606,8 @@ export async function createCustomerOrder(
       city: orderData.city.trim().slice(0, 80),
       state: orderData.state.trim().slice(0, 80),
       pincode: orderData.pincode.trim().slice(0, 6),
-      items: orderData.items.slice(0, 30),
+      items: sanitizedItems,
+      ...(assignedAdmins.length > 0 ? { assignedAdmins } : {}),
       subtotal: Math.round(orderData.subtotal),
       shippingFee: Math.round(orderData.shippingFee),
       discount: Math.round(orderData.discount),
@@ -559,7 +625,7 @@ export async function createCustomerOrder(
       payload.paymentRef = orderData.paymentRef.trim().slice(0, 64);
     }
     await setDoc(doc(db, 'orders', orderId), payload);
-    return orderId;
+    return { orderId, trackingId, assignedAdmins };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

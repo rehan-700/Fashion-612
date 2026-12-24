@@ -1,6 +1,11 @@
-import { Instagram, MessageCircle } from 'lucide-react';
+import { ExternalLink, Instagram, MessageCircle, Youtube } from 'lucide-react';
 import { AppView, ProductCategory, StorePublicConfig, StoreSiteTexts } from '../types';
 import { CATEGORIES } from '../constants';
+import {
+  buildWhatsAppDirectUrl,
+  normalizeInstagramUrl,
+  normalizeSafeExternalUrl,
+} from '../utils/commerce';
 import { BrandLogo } from './BrandLogo';
 
 interface FooterProps {
@@ -16,8 +21,55 @@ export function Footer({
   onNavigate,
   onSelectCategory,
 }: FooterProps) {
-  const waDigits = (config.whatsappNumber || '').replace(/\D/g, '') || '919876543210';
-  const igClean = (config.instagramHandle || '').replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '') || 'fashion612.in';
+  const defaultWaUrl = buildWhatsAppDirectUrl(
+    config.whatsappNumber,
+    'Hi Fashion 612! I have a question about your collection.'
+  );
+  const p1Url = buildWhatsAppDirectUrl(
+    config.partnerOnePhone || '',
+    `Hi ${config.partnerOneName || 'Fashion 612'}! I have a question about your collection.`
+  );
+  const p2Url = buildWhatsAppDirectUrl(
+    config.partnerTwoPhone || '',
+    `Hi ${config.partnerTwoName || 'Fashion 612'}! I have a question about your collection.`
+  );
+
+  // Show distinct partner contact buttons when configured; fall back to primary store WhatsApp
+  const contactLinks: Array<{ label: string; phone: string; href: string }> = [];
+  if (p1Url) {
+    contactLinks.push({
+      label: config.partnerOneName || 'Partner 1',
+      phone: config.partnerOnePhone || '',
+      href: p1Url,
+    });
+  }
+  if (p2Url && (config.partnerTwoPhone || '').replace(/\D/g, '') !== (config.partnerOnePhone || '').replace(/\D/g, '')) {
+    contactLinks.push({
+      label: config.partnerTwoName || 'Partner 2',
+      phone: config.partnerTwoPhone || '',
+      href: p2Url,
+    });
+  }
+  if (contactLinks.length === 0 && defaultWaUrl) {
+    contactLinks.push({
+      label: 'WhatsApp Support',
+      phone: config.whatsappNumber,
+      href: defaultWaUrl,
+    });
+  }
+
+  // Strictly hide any social media icon/link if its handle or URL is not configured
+  const igUrl = normalizeInstagramUrl(config.instagramHandle);
+  const fbUrl = normalizeSafeExternalUrl(config.facebookUrl);
+  const ytUrl = normalizeSafeExternalUrl(config.youtubeUrl);
+  const otherUrl = normalizeSafeExternalUrl(config.otherSocialUrl);
+  const hasAnySocial = Boolean(igUrl || fbUrl || ytUrl || otherUrl);
+
+  const formatDisplayHandle = (raw: string) => {
+    const trimmed = raw.trim();
+    if (/^https?:\/\//i.test(trimmed)) return 'Instagram';
+    return trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+  };
 
   return (
     <footer className="bg-black text-white border-t border-white/10">
@@ -30,27 +82,77 @@ export function Footer({
             <p className="text-sm text-white/70 leading-relaxed max-w-sm">
               {siteTexts.footerDescription}
             </p>
-            <div className="flex items-center gap-4 mt-6">
-              <a
-                href={`https://wa.me/${waDigits}?text=${encodeURIComponent('Hi Fashion 612! I have a question about your collection.')}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-xs font-medium text-[#DFBE6F] hover:text-white transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>WhatsApp Support</span>
-              </a>
-              <span className="text-white/25" aria-hidden="true">·</span>
-              <a
-                href={`https://instagram.com/${igClean}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 text-xs font-medium text-white/75 hover:text-[#DFBE6F] transition-colors"
-              >
-                <Instagram className="w-4 h-4" />
-                <span>{config.instagramHandle}</span>
-              </a>
-            </div>
+
+            {/* Partner WhatsApp contacts */}
+            {contactLinks.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-6">
+                {contactLinks.map((c) => (
+                  <a
+                    key={c.href}
+                    href={c.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DFBE6F] hover:text-white transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>
+                      {c.label}
+                      {c.phone ? ` (${c.phone})` : ''}
+                    </span>
+                  </a>
+                ))}
+              </div>
+            )}
+
+            {/* Social Media Links — completely hidden if admin hasn't added them */}
+            {hasAnySocial && (
+              <div className="flex flex-wrap items-center gap-4 mt-3.5">
+                {igUrl && (
+                  <a
+                    href={igUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-[#DFBE6F] transition-colors"
+                  >
+                    <Instagram className="w-4 h-4 shrink-0" />
+                    <span>{formatDisplayHandle(config.instagramHandle)}</span>
+                  </a>
+                )}
+                {fbUrl && (
+                  <a
+                    href={fbUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-[#DFBE6F] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>Facebook</span>
+                  </a>
+                )}
+                {ytUrl && (
+                  <a
+                    href={ytUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-[#DFBE6F] transition-colors"
+                  >
+                    <Youtube className="w-4 h-4 shrink-0" />
+                    <span>YouTube</span>
+                  </a>
+                )}
+                {otherUrl && (
+                  <a
+                    href={otherUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-[#DFBE6F] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>{config.otherSocialLabel?.trim() || 'Social'}</span>
+                  </a>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="md:col-span-3">

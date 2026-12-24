@@ -102,8 +102,12 @@ export function emailToInviteId(email: string): string {
 }
 
 export function isSafeImageUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 1000) return false;
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed.length <= 250000;
+  }
+  if (trimmed.length > 1000) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
   try {
     const parsed = new URL(trimmed);
@@ -111,6 +115,31 @@ export function isSafeImageUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function normalizeSafeExternalUrl(raw?: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeInstagramUrl(raw?: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return normalizeSafeExternalUrl(trimmed);
+  }
+  const handle = trimmed.replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '');
+  if (!handle) return null;
+  return `https://instagram.com/${handle}`;
 }
 
 export function sanitizeSpreadsheetCell(value: string): string {
@@ -121,22 +150,57 @@ export function sanitizeSpreadsheetCell(value: string): string {
   return str;
 }
 
-export function generateOrderNumber(now: Date = new Date()): string {
-  const year = now.getFullYear();
+function secureRandomCode(length: number): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(6);
+    const bytes = new Uint8Array(length);
     globalThis.crypto.getRandomValues(bytes);
     for (let i = 0; i < bytes.length; i += 1) {
       suffix += alphabet[bytes[i] % alphabet.length];
     }
   } else {
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < length; i += 1) {
       suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
     }
   }
-  return `F612-${year}-${suffix}`;
+  return suffix;
+}
+
+export function generateOrderNumber(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  return `F612-${year}-${secureRandomCode(6)}`;
+}
+
+export function generateTrackingCode(
+  existingCodes: Iterable<string> = [],
+  now: Date = new Date()
+): string {
+  const existing = new Set<string>();
+  for (const c of existingCodes) {
+    if (c) existing.add(c.trim().toUpperCase());
+  }
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const candidate = `F612-TRK-${yyyy}${mm}${dd}-${secureRandomCode(6)}`;
+    if (!existing.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `F612-TRK-${yyyy}${mm}${dd}-${secureRandomCode(8)}`;
+}
+
+export function isValidTrackingCode(code: string): boolean {
+  return /^F612-TRK-[0-9]{8}-[A-HJ-NP-Z2-9]{6,8}$/.test((code || '').trim().toUpperCase());
+}
+
+export function buildWhatsAppDirectUrl(phone: string, message: string): string {
+  const cleaned = (phone || '').replace(/\D/g, '');
+  const full = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+  if (!full) return '';
+  return `https://wa.me/${full}?text=${encodeURIComponent(message)}`;
 }
 
 export function calculatePartnerSplit(
@@ -153,6 +217,7 @@ export function buildWhatsAppOrderUrl(
   order: Pick<
     Order,
     | 'orderNumber'
+    | 'trackingId'
     | 'customerName'
     | 'phone'
     | 'address'
@@ -170,6 +235,7 @@ export function buildWhatsAppOrderUrl(
     `Hello Fashion 612! I just placed an order.`,
     ``,
     `Order ID: ${order.orderNumber}`,
+    ...(order.trackingId ? [`Tracking Code: ${order.trackingId}`] : []),
     `Name: ${order.customerName}`,
     `Phone: ${order.phone}`,
     `Payment: ${order.paymentMethod}${order.paymentRef ? ` (Ref: ${order.paymentRef})` : ''}`,
@@ -202,11 +268,12 @@ export function buildWhatsAppStatusUrl(
 ): string {
   const cleaned = customerPhone.replace(/\D/g, '');
   const full = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+  const trackingPart = order.trackingId ? ` (Tracking Code: ${order.trackingId})` : '';
   const statusLabels: Record<Order['status'], string> = {
-    placed: 'received and is awaiting confirmation',
-    confirmed: 'confirmed and is being prepared for dispatch',
-    shipped: `shipped${order.courierName ? ` via ${order.courierName}` : ''}${order.trackingId ? ` (AWB: ${order.trackingId})` : ''}`,
-    delivered: 'delivered. Thank you for shopping with Fashion 612!',
+    placed: `received and is awaiting confirmation${trackingPart}`,
+    confirmed: `confirmed and is being prepared for dispatch${trackingPart}`,
+    shipped: `shipped${order.courierName ? ` via ${order.courierName}` : ''}${order.trackingId ? ` (Tracking / AWB: ${order.trackingId})` : ''}`,
+    delivered: `delivered${trackingPart}. Thank you for shopping with Fashion 612!`,
     cancelled: 'cancelled as requested',
   };
   const msg = `Hi ${order.customerName}, your Fashion 612 order *${order.orderNumber}* has been ${statusLabels[order.status]}.`;

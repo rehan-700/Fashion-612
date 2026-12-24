@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, LogOut, ShieldCheck } from 'lucide-react';
+import { ChevronDown, ChevronUp, LogOut, Shield, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { INDIAN_STATES } from '../constants';
@@ -12,12 +12,17 @@ import { upsertUserProfile } from '../services/store';
 import { BrandLogo } from './BrandLogo';
 
 interface AuthOnboardingGateProps {
+  open: boolean;
   authReady: boolean;
   user: User | null;
+  isAdmin: boolean;
   profile: UserProfile | null;
   profileReady: boolean;
   siteTexts: StoreSiteTexts;
+  intentMessage?: string;
   externalError?: string;
+  onDismiss: () => void;
+  onOpenAdmin: () => void;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
   onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -37,12 +42,17 @@ export function isOnboardingComplete(profile: UserProfile | null): boolean {
 }
 
 export function AuthOnboardingGate({
+  open,
   authReady,
   user,
+  isAdmin,
   profile,
   profileReady,
   siteTexts,
+  intentMessage = '',
   externalError = '',
+  onDismiss,
+  onOpenAdmin,
   onSignInGoogle,
   onSignInRedirect,
   onSignOut,
@@ -64,7 +74,7 @@ export function AuthOnboardingGate({
   const [formError, setFormError] = useState('');
 
   useEffect(() => {
-    if (user) {
+    if (user && !isAdmin) {
       setDisplayName(profile?.displayName || user.displayName || '');
       setPhone(profile?.phone || '');
       setAddress(profile?.address || '');
@@ -73,30 +83,45 @@ export function AuthOnboardingGate({
       setPincode(profile?.pincode || '');
       setTermsAccepted(Boolean(profile?.termsAccepted));
     }
-  }, [user, profile]);
+  }, [user, isAdmin, profile]);
 
-  const mustBlock =
-    !authReady ||
-    !user ||
-    !profileReady ||
-    !isOnboardingComplete(profile);
+  const needsSignIn = !user;
+  const needsAdminNotice = Boolean(user && profileReady && isAdmin);
+  const needsOnboarding = Boolean(user && profileReady && !isAdmin && !isOnboardingComplete(profile));
+  const shouldShow =
+    open &&
+    (
+      !authReady ||
+      needsSignIn ||
+      !profileReady ||
+      needsAdminNotice ||
+      needsOnboarding
+    );
 
   useEffect(() => {
-    if (!mustBlock) return;
+    if (!shouldShow) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (needsSignIn || needsAdminNotice)) {
+        onDismiss();
+      }
+    };
+    window.addEventListener('keydown', onKey);
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
     };
-  }, [mustBlock]);
+  }, [shouldShow, needsSignIn, needsAdminNotice, onDismiss]);
 
-  if (!mustBlock) return null;
+  if (!shouldShow) return null;
 
   const displayedAuthError = authError || externalError;
+  const canDismiss = !user || isAdmin || !authReady;
 
   const handleSaveOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || isAdmin) return;
     setFormError('');
 
     if (displayName.trim().length < 2) {
@@ -160,22 +185,40 @@ export function AuthOnboardingGate({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-[2px] p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-3 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label={!user ? 'Sign in to Fashion 612' : 'Complete your Fashion 612 profile'}
+      aria-label={
+        needsAdminNotice
+          ? 'Admin account notice'
+          : !user
+          ? 'Sign in to Fashion 612'
+          : 'Complete your Fashion 612 profile'
+      }
+      onClick={(e) => {
+        if (e.target === e.currentTarget && canDismiss) {
+          onDismiss();
+        }
+      }}
     >
       <div className="w-full max-w-md bg-[#FAF9F6] shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
-        {/* Brand Header */}
-        <div className="shrink-0 bg-black px-5 py-4 flex items-center justify-between border-b border-white/10">
-          <div className="flex-1 flex justify-center">
-            <BrandLogo variant="header" />
-          </div>
-          {user && (
+        {/* Brand Header with Close button for browsing freely */}
+        <div className="relative shrink-0 bg-black px-5 py-4 flex items-center justify-center border-b border-white/10">
+          <BrandLogo variant="header" />
+          {canDismiss ? (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-white/80 hover:text-[#DFBE6F] cursor-pointer"
+              aria-label="Close sign-in popup and explore website"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          ) : (
             <button
               type="button"
               onClick={onSignOut}
-              className="absolute right-4 top-4 sm:static inline-flex items-center gap-1 text-[11px] text-white/70 hover:text-[#DFBE6F] cursor-pointer"
+              className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 text-[11px] text-white/75 hover:text-[#DFBE6F] px-2 py-1 cursor-pointer"
               aria-label="Sign out"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -192,6 +235,58 @@ export function AuthOnboardingGate({
               <p className="text-sm text-[#5C564E]">
                 {!authReady ? 'Preparing Fashion 612...' : 'Loading your account details...'}
               </p>
+              {!authReady && (
+                <button
+                  type="button"
+                  onClick={onDismiss}
+                  className="mt-2 px-4 py-2 text-xs text-[#5C564E] underline cursor-pointer"
+                >
+                  Explore Collection
+                </button>
+              )}
+            </div>
+          ) : needsAdminNotice ? (
+            <div className="text-center space-y-4">
+              <div className="w-12 h-12 mx-auto bg-black text-[#DFBE6F] flex items-center justify-center">
+                <Shield className="w-6 h-6" />
+              </div>
+              <div>
+                <p className="text-[11px] tracking-[0.2em] uppercase text-[#A68232] mb-1">
+                  Separate Admin Account
+                </p>
+                <h2 className="font-display text-2xl font-semibold text-[#111111]">
+                  Partner Admin Account Detected
+                </h2>
+                <p className="text-xs text-[#5C564E] leading-relaxed mt-2">
+                  <strong className="text-[#111111]">{user?.email}</strong> is registered as a Fashion 612 Admin email. Admin emails can only be used in the Partner Admin panel and cannot be used to shop or place orders on the customer side.
+                </p>
+              </div>
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDismiss();
+                    onOpenAdmin();
+                  }}
+                  className="w-full py-3 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                >
+                  Open Partner Admin Panel
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="w-full py-2.5 border border-[#E6E2DA] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+                >
+                  Sign Out &amp; Use a Customer Email
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismiss}
+                  className="w-full py-2 text-xs text-[#5C564E] hover:text-[#111111] cursor-pointer"
+                >
+                  Close &amp; Browse Storefront
+                </button>
+              </div>
             </div>
           ) : !user ? (
             <div className="text-center space-y-4">
@@ -203,7 +298,8 @@ export function AuthOnboardingGate({
                   {siteTexts.loginHeading}
                 </h2>
                 <p className="text-xs text-[#5C564E] leading-relaxed mt-2">
-                  Please sign in to explore our collection. New customers complete a quick one-time setup with name, mobile number, address, and privacy consent.
+                  {intentMessage ||
+                    'Sign in to save orders and buy directly. Or close this window to explore our collection freely first.'}
                 </p>
               </div>
 
@@ -254,6 +350,14 @@ export function AuthOnboardingGate({
                 </button>
               )}
 
+              <button
+                type="button"
+                onClick={onDismiss}
+                className="w-full py-2.5 text-xs font-semibold text-[#5C564E] hover:text-[#111111] border border-transparent hover:border-[#E6E2DA] transition-colors cursor-pointer"
+              >
+                Explore Without Signing In
+              </button>
+
               {displayedAuthError && (
                 <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 text-left leading-relaxed break-words">
                   {displayedAuthError}
@@ -275,7 +379,7 @@ export function AuthOnboardingGate({
                   Complete Your Delivery Details
                 </h2>
                 <p className="text-xs text-[#5C564E] mt-1 leading-relaxed">
-                  Fill this once to start shopping. Later from <strong>Profile</strong>, you can update only your name, mobile number, and address.
+                  Fill this once to place orders. Later from <strong>Profile</strong>, you can update only your name, mobile number, and address.
                 </p>
               </div>
 
@@ -376,7 +480,6 @@ export function AuthOnboardingGate({
                 </select>
               </div>
 
-              {/* One-Time Terms & Conditions Consent */}
               <div className="bg-white border border-[#E6E2DA] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#111111]">
@@ -425,7 +528,7 @@ export function AuthOnboardingGate({
                 disabled={saving}
                 className="w-full py-3 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
               >
-                {saving ? 'Saving...' : 'Save & Start Shopping'}
+                {saving ? 'Saving...' : 'Save & Continue'}
               </button>
             </form>
           )}
