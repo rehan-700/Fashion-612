@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Public storefront catalog item visible to customers. Private cost and profit margin fields live separately in ProductCost.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Kurtis", "Sarees", "Lehengas", "Co-ord Sets", "Menswear"] },
+        "description": { "type": "string", "maxLength": 1500 },
+        "fabric": { "type": "string", "maxLength": 120 },
+        "care": { "type": "string", "maxLength": 200 },
+        "color": { "type": "string", "maxLength": 60 },
+        "price": { "type": "number" },
+        "mrp": { "type": "number" },
+        "stock": { "type": "number" },
+        "sizes": { "type": "array" },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "badge": { "type": "string", "maxLength": 32 },
+        "featured": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "ratingAvg": { "type": "number" },
+        "ratingCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "category", "description", "price", "mrp", "stock", "sizes", "imageUrl", "featured", "active", "createdAt", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Admin-only private cost price and partner margin notes isolated from public catalog.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "costPrice": { "type": "number" },
+        "internalNotes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "costPrice", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer rating and review for a product.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "userId", "authorName", "rating", "comment", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile and saved shipping address.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 6, "pattern": "^[1-9][0-9]{5}$" },
+        "termsAccepted": { "type": "boolean" },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Saved product reference in a customer's personal wishlist.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "addedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer purchase order with shipping details and fulfillment status.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "address": { "type": "string", "minLength": 6, "maxLength": 300 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 6, "pattern": "^[1-9][0-9]{5}$" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "discount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 24 },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["COD", "UPI"] },
+        "paymentRef": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["placed", "confirmed", "shipped", "delivered", "cancelled"] },
+        "courierName": { "type": "string", "maxLength": 60 },
+        "trackingId": { "type": "string", "maxLength": 64 },
+        "termsAccepted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "userId", "customerEmail", "customerName", "phone", "address", "city", "state", "pincode", "items", "subtotal", "shippingFee", "discount", "total", "paymentMethod", "status", "termsAccepted", "createdAt", "updatedAt"]
+    },
+    "OrderFinancial": {
+      "title": "OrderFinancial",
+      "description": "Admin-only private order cost and net profit breakdown for partner split tracking.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "costTotal": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "internalNote": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "costTotal", "netProfit", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["percent", "flat"] },
+        "value": { "type": "number" },
+        "minOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "type", "value", "minOrder", "active", "updatedAt"]
+    },
+    "StorePublicConfig": {
+      "title": "StorePublicConfig",
+      "description": "Public storefront settings editable by partners.",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": { "type": "string", "maxLength": 20 },
+        "instagramHandle": { "type": "string", "maxLength": 60 },
+        "upiId": { "type": "string", "maxLength": 80 },
+        "announcement": { "type": "string", "maxLength": 160 },
+        "shippingFee": { "type": "number" },
+        "freeShippingThreshold": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["whatsappNumber", "instagramHandle", "upiId", "shippingFee", "freeShippingThreshold", "updatedAt"]
+    },
+    "PartnerSettings": {
+      "title": "PartnerSettings",
+      "description": "Admin-only partner names and profit split configuration.",
+      "type": "object",
+      "properties": {
+        "partnerOneName": { "type": "string", "maxLength": 80 },
+        "partnerOneEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "partnerOneSplit": { "type": "number" },
+        "partnerTwoName": { "type": "string", "maxLength": 80 },
+        "partnerTwoEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "partnerTwoSplit": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["partnerOneName", "partnerOneEmail", "partnerOneSplit", "partnerTwoName", "partnerTwoEmail", "partnerTwoSplit", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized partner admin entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "label", "createdAt"]
+    },
+    "PartnerInvite": {
+      "title": "PartnerInvite",
+      "description": "Pre-authorized partner email invite enabling the second partner to activate admin privileges upon verified Google sign-in.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 80 },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "label", "invitedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "Product" },
+      "description": "Public storefront catalog items (no cost or margin data)."
+    },
+    "/products/{productId}/reviews/{reviewId}": {
+      "schema": { "$ref": "Review" },
+      "description": "Public customer reviews tied to a product."
+    },
+    "/productCosts/{productId}": {
+      "schema": { "$ref": "ProductCost" },
+      "description": "Admin-only private cost price and partner notes."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private customer profile and delivery address."
+    },
+    "/users/{userId}/wishlist/{productId}": {
+      "schema": { "$ref": "WishlistItem" },
+      "description": "Customer saved wishlist references."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "Order" },
+      "description": "Customer orders scoped by owner userId or admin."
+    },
+    "/orderFinancials/{orderId}": {
+      "schema": { "$ref": "OrderFinancial" },
+      "description": "Admin-only order cost and profit tracking."
+    },
+    "/coupons/{couponCode}": {
+      "schema": { "$ref": "Coupon" },
+      "description": "Promotional coupon codes (single get by code for shoppers, list/write admin only)."
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "StorePublicConfig" },
+      "description": "Storefront configuration ('public' and 'texts' are world-readable; 'partners' is admin-only)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "AdminMember" },
+      "description": "Authorized partner admin UID registry."
+    },
+    "/partnerInvites/{inviteId}": {
+      "schema": { "$ref": "PartnerInvite" },
+      "description": "Invited partner emails allowed to claim admin access after verified Google login."
+    }
+  }
+}

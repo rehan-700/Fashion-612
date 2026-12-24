@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildWhatsAppOrderUrl,
+  calculateCartTotals,
+  calculateCouponDiscount,
+  calculateDiscountPercent,
+  calculatePartnerSplit,
+  emailToInviteId,
+  formatINR,
+  isValidIndianPhone,
+  isValidIndianPincode,
+  normalizePhoneDigits,
+} from './commerce';
+import { CartItem, Coupon } from '../types';
+
+const sampleCart: CartItem[] = [
+  {
+    productId: 'p1',
+    sku: 'F612-KR-01',
+    name: 'Emerald Anarkali',
+    category: 'Kurtis',
+    size: 'M',
+    price: 1699,
+    mrp: 2999,
+    quantity: 1,
+    imageUrl: '/x.jpg',
+  },
+  {
+    productId: 'p2',
+    sku: 'F612-CS-04',
+    name: 'Champagne Co-ord',
+    category: 'Co-ord Sets',
+    size: 'L',
+    price: 1199,
+    mrp: 1999,
+    quantity: 2,
+    imageUrl: '/y.jpg',
+  },
+];
+
+test('formatINR formats Indian rupee currency cleanly', () => {
+  assert.equal(formatINR(1699), '₹1,699');
+  assert.equal(formatINR(125000), '₹1,25,000');
+  assert.equal(formatINR(0), '₹0');
+});
+
+test('calculateDiscountPercent computes accurate markdowns', () => {
+  assert.equal(calculateDiscountPercent(2999, 1699), 43);
+  assert.equal(calculateDiscountPercent(1000, 1000), 0);
+  assert.equal(calculateDiscountPercent(900, 1200), 0);
+});
+
+test('calculateCouponDiscount handles percent, flat, minOrder, and inactive', () => {
+  const pct: Coupon = { code: 'WELCOME10', type: 'percent', value: 10, minOrder: 799, active: true };
+  const flat: Coupon = { code: 'FESTIVE200', type: 'flat', value: 200, minOrder: 1499, active: true };
+  const inactive: Coupon = { code: 'OLD', type: 'flat', value: 500, minOrder: 0, active: false };
+
+  assert.equal(calculateCouponDiscount(1000, pct), 100);
+  assert.equal(calculateCouponDiscount(500, pct), 0);
+  assert.equal(calculateCouponDiscount(2000, flat), 200);
+  assert.equal(calculateCouponDiscount(1000, flat), 0);
+  assert.equal(calculateCouponDiscount(2000, inactive), 0);
+});
+
+test('calculateCartTotals computes subtotal, free shipping threshold, and net total', () => {
+  const totals = calculateCartTotals(sampleCart, null, 79, 999);
+  assert.equal(totals.itemCount, 3);
+  assert.equal(totals.subtotal, 4097);
+  assert.equal(totals.shippingFee, 0);
+  assert.equal(totals.total, 4097);
+  assert.equal(totals.freeShippingRemaining, 0);
+
+  const smallItem: CartItem[] = [{ ...sampleCart[1], price: 699, quantity: 1 }];
+  const smallTotals = calculateCartTotals(smallItem, null, 79, 999);
+  assert.equal(smallTotals.shippingFee, 79);
+  assert.equal(smallTotals.total, 778);
+  assert.equal(smallTotals.freeShippingRemaining, 300);
+});
+
+test('calculateCartTotals applies shipping fee if coupon pulls total below threshold', () => {
+  const item: CartItem[] = [{ ...sampleCart[1], price: 1100, mrp: 1500, quantity: 1 }];
+  const coupon: Coupon = { code: 'FLAT200', type: 'flat', value: 200, minOrder: 1000, active: true };
+  const totals = calculateCartTotals(item, coupon, 79, 999);
+  assert.equal(totals.discount, 200);
+  assert.equal(totals.shippingFee, 79);
+  assert.equal(totals.total, 979);
+});
+
+test('Indian PIN code and phone validators', () => {
+  assert.equal(isValidIndianPincode('400001'), true);
+  assert.equal(isValidIndianPincode('110025'), true);
+  assert.equal(isValidIndianPincode('012345'), false);
+  assert.equal(isValidIndianPincode('40001'), false);
+
+  assert.equal(isValidIndianPhone('9876543210'), true);
+  assert.equal(isValidIndianPhone('+91 98765 43210'), true);
+  assert.equal(isValidIndianPhone('12345'), false);
+  assert.equal(normalizePhoneDigits('+91 98765 43210'), '9876543210');
+});
+
+test('calculatePartnerSplit distributes profit accurately without losing a rupee', () => {
+  const split50 = calculatePartnerSplit(1001, {
+    partnerOneName: 'A',
+    partnerOneEmail: 'a@x.com',
+    partnerOneSplit: 50,
+    partnerTwoName: 'B',
+    partnerTwoEmail: 'b@x.com',
+    partnerTwoSplit: 50,
+  });
+  assert.equal(split50.partnerOneShare + split50.partnerTwoShare, 1001);
+
+  const split60 = calculatePartnerSplit(2000, {
+    partnerOneName: 'A',
+    partnerOneEmail: 'a@x.com',
+    partnerOneSplit: 60,
+    partnerTwoName: 'B',
+    partnerTwoEmail: 'b@x.com',
+    partnerTwoSplit: 40,
+  });
+  assert.equal(split60.partnerOneShare, 1200);
+  assert.equal(split60.partnerTwoShare, 800);
+});
+
+test('emailToInviteId sanitizes emails into valid Firestore doc IDs', () => {
+  assert.equal(emailToInviteId('Partner.Two@Gmail.com'), 'partner_two_gmail_com');
+  assert.match(emailToInviteId('a+b@example.co.in'), /^[a-z0-9_]+$/);
+});
+
+test('buildWhatsAppOrderUrl encodes brand, order ID, and never mentions external suppliers', () => {
+  const url = buildWhatsAppOrderUrl('+91 98765 43210', {
+    orderNumber: 'F612-2026-1042',
+    customerName: 'Ananya Sharma',
+    phone: '9811122233',
+    address: '12 MG Road',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    pincode: '560001',
+    items: [
+      {
+        productId: 'p1',
+        sku: 'F612-KR-01',
+        name: 'Emerald Anarkali',
+        size: 'M',
+        price: 1699,
+        quantity: 1,
+        imageUrl: '/x.jpg',
+      },
+    ],
+    total: 1699,
+    paymentMethod: 'COD',
+  });
+  assert.ok(url.startsWith('https://wa.me/919876543210?text='));
+  assert.ok(decodeURIComponent(url).includes('Fashion 612'));
+  assert.ok(decodeURIComponent(url).includes('F612-2026-1042'));
+  assert.ok(!decodeURIComponent(url).toLowerCase().includes('meesho'));
+});

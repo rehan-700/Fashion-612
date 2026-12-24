@@ -1,0 +1,149 @@
+import { Heart, Star } from 'lucide-react';
+import { useState } from 'react';
+import { Product } from '../types';
+import { calculateDiscountPercent, formatINR } from '../utils/commerce';
+
+interface ProductCardProps {
+  product: Product;
+  offerBadgeText?: string;
+  isWishlisted: boolean;
+  onSelect: (product: Product) => void;
+  onToggleWishlist: (productId: string) => void;
+  onQuickAdd: (product: Product) => void;
+}
+
+export function ProductCard({
+  product,
+  offerBadgeText,
+  isWishlisted,
+  onSelect,
+  onToggleWishlist,
+  onQuickAdd,
+}: ProductCardProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const discountPct = calculateDiscountPercent(product.mrp, product.price);
+  const outOfStock = product.stock <= 0;
+  const ratingVal = product.ratingAvg ?? 0;
+  const ratingCount = product.ratingCount ?? 0;
+
+  return (
+    <article className="group flex flex-col h-full bg-white border border-[#EAE5DC] hover:border-[#C9A24B] transition-colors overflow-hidden">
+      <div className="relative aspect-[3/4] w-full bg-[#F3F1EC] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => onSelect(product)}
+          className="block w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A24B]"
+          aria-label={`View ${product.name}`}
+        >
+          {!imgFailed ? (
+            <img
+              src={product.imageUrl}
+              alt={product.name}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[#F3F1EC] to-[#E6E2DA]">
+              <span className="font-display text-lg text-[#111111] mb-1">
+                Fashion 612
+              </span>
+              <span className="text-[11px] text-[#5C564E]">{product.name}</span>
+            </div>
+          )}
+        </button>
+
+        {/* Top-right circular wishlist button */}
+        <button
+          type="button"
+          onClick={() => onToggleWishlist(product.id)}
+          className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/95 shadow-sm flex items-center justify-center text-[#111111] hover:bg-black hover:text-[#DFBE6F] transition-colors cursor-pointer"
+          aria-label={
+            isWishlisted
+              ? `Remove ${product.name} from wishlist`
+              : `Save ${product.name} to wishlist`
+          }
+        >
+          <Heart
+            className="w-4 h-4"
+            fill={isWishlisted ? '#C9A24B' : 'none'}
+            stroke={isWishlisted ? '#C9A24B' : 'currentColor'}
+          />
+        </button>
+
+        {/* Desktop hover quick-add */}
+        {!outOfStock && (
+          <button
+            type="button"
+            onClick={() => onQuickAdd(product)}
+            className="hidden sm:block absolute inset-x-0 bottom-0 py-2 bg-black/90 text-white text-xs font-medium opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 hover:bg-[#C9A24B] hover:text-black transition-all duration-200 cursor-pointer"
+          >
+            Quick Add · {product.sizes[0]}
+          </button>
+        )}
+      </div>
+
+      {/* Compact shopping-app metadata */}
+      <div className="flex flex-col flex-1 p-2.5 sm:p-3">
+        <button
+          type="button"
+          onClick={() => onSelect(product)}
+          className="text-left text-xs sm:text-[13px] text-[#3B3630] leading-snug mb-1.5 hover:text-[#A68232] transition-colors line-clamp-1 cursor-pointer"
+        >
+          {product.name}
+        </button>
+
+        <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
+          <span className="text-[15px] sm:text-base font-bold text-[#111111]">
+            {formatINR(product.price)}
+          </span>
+          {product.mrp > product.price && (
+            <span className="text-[11px] sm:text-xs text-[#787168] line-through">
+              {formatINR(product.mrp)}
+            </span>
+          )}
+          {discountPct > 0 && (
+            <span className="text-[11px] sm:text-xs font-semibold text-[#A68232]">
+              {discountPct}% off
+            </span>
+          )}
+        </div>
+
+        {offerBadgeText && !outOfStock && (
+          <p className="text-[11px] text-[#2D6A4F] font-medium mt-1 truncate">
+            {offerBadgeText}
+          </p>
+        )}
+
+        {outOfStock && (
+          <p className="text-[11px] text-[#9E2A2B] font-medium mt-1">
+            Out of Stock
+          </p>
+        )}
+
+        <div className="mt-auto pt-2 flex items-center justify-between gap-2 text-[11px]">
+          {ratingVal > 0 ? (
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2D6A4F] text-white font-semibold leading-none">
+                <span>{ratingVal.toFixed(1)}</span>
+                <Star className="w-2.5 h-2.5 fill-current" />
+              </span>
+              {ratingCount > 0 && (
+                <span className="text-[#787168]">({ratingCount})</span>
+              )}
+            </span>
+          ) : (
+            <span className="text-[#787168] truncate">{product.category}</span>
+          )}
+
+          {product.badge && (
+            <span className="text-[10px] font-medium text-[#A68232] truncate">
+              {product.badge}
+            </span>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}

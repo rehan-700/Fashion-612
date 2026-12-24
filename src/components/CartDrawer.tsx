@@ -1,0 +1,811 @@
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  MessageCircle,
+  Minus,
+  Plus,
+  ShieldCheck,
+  ShoppingBag,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
+import { INDIAN_STATES } from '../constants';
+import {
+  CartItem,
+  Coupon,
+  Order,
+  PaymentMethod,
+  StorePublicConfig,
+  StoreSiteTexts,
+  UserProfile,
+} from '../types';
+import {
+  buildWhatsAppOrderUrl,
+  calculateCartTotals,
+  formatINR,
+  generateOrderNumber,
+  isValidIndianPhone,
+  isValidIndianPincode,
+  normalizePhoneDigits,
+} from '../utils/commerce';
+import {
+  createCustomerOrder,
+  lookupCoupon,
+  upsertUserProfile,
+} from '../services/store';
+
+interface CartDrawerProps {
+  open: boolean;
+  items: CartItem[];
+  storeConfig: StorePublicConfig;
+  siteTexts: StoreSiteTexts;
+  user: User | null;
+  profile: UserProfile | null;
+  onClose: () => void;
+  onUpdateQty: (productId: string, size: string, delta: number) => void;
+  onRemoveItem: (productId: string, size: string) => void;
+  onClearCart: () => void;
+  onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+  onProfileSaved: (updated: UserProfile) => void;
+  onOrderPlaced: (order: Order) => void;
+}
+
+type DrawerStep = 'bag' | 'checkout' | 'confirmed';
+
+export function CartDrawer({
+  open,
+  items,
+  storeConfig,
+  siteTexts,
+  user,
+  profile,
+  onClose,
+  onUpdateQty,
+  onRemoveItem,
+  onClearCart,
+  onSignInGoogle,
+  onProfileSaved,
+  onOrderPlaced,
+}: CartDrawerProps) {
+  const [step, setStep] = useState<DrawerStep>('bag');
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [couponMsg, setCouponMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
+
+  // Checkout form fields
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [stateName, setStateName] = useState('Maharashtra');
+  const [pincode, setPincode] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [showTermsDetail, setShowTermsDetail] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
+  const [paymentRef, setPaymentRef] = useState('');
+  const [formError, setFormError] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  const [placing, setPlacing] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setFormError('');
+      setAuthError('');
+      if (step === 'confirmed' && items.length > 0) {
+        setStep('bag');
+      }
+    }
+  }, [open, step, items.length]);
+
+  useEffect(() => {
+    if (user) {
+      setFullName((v) => v || profile?.displayName || user.displayName || '');
+      setPhone((v) => v || profile?.phone || '');
+      setAddress((v) => v || profile?.address || '');
+      setCity((v) => v || profile?.city || '');
+      setStateName((v) => profile?.state || v || 'Maharashtra');
+      setPincode((v) => v || profile?.pincode || '');
+      setTermsAccepted((v) => v || Boolean(profile?.termsAccepted));
+    }
+  }, [user, profile]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const totals = calculateCartTotals(
+    items,
+    appliedCoupon,
+    storeConfig.shippingFee,
+    storeConfig.freeShippingThreshold
+  );
+
+  const handleApplyCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = couponInput.trim().toUpperCase();
+    if (!code) return;
+    setCheckingCoupon(true);
+    setCouponMsg(null);
+    try {
+      const found = await lookupCoupon(code);
+      if (!found || !found.active) {
+        setAppliedCoupon(null);
+        setCouponMsg({ kind: 'err', text: 'Invalid or expired coupon code.' });
+      } else if (totals.subtotal < found.minOrder) {
+        setAppliedCoupon(null);
+        setCouponMsg({
+          kind: 'err',
+          text: `Add ${formatINR(found.minOrder - totals.subtotal)} more to use ${found.code}.`,
+        });
+      } else {
+        setAppliedCoupon(found);
+        setCouponMsg({
+          kind: 'ok',
+          text: `${found.code} applied (${
+            found.type === 'percent' ? `${found.value}% off` : `${formatINR(found.value)} off`
+          }).`,
+        });
+      }
+    } finally {
+      setCheckingCoupon(false);
+    }
+  };
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    if (!user) {
+      setFormError('Please sign in / sign up with Google before placing an order.');
+      return;
+    }
+    if (fullName.trim().length < 2) {
+      setFormError('Please enter your full name.');
+      return;
+    }
+    if (!isValidIndianPhone(phone)) {
+      setFormError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+    if (address.trim().length < 6) {
+      setFormError('Please enter your complete delivery address.');
+      return;
+    }
+    if (city.trim().length < 2) {
+      setFormError('Please enter your city.');
+      return;
+    }
+    if (!isValidIndianPincode(pincode)) {
+      setFormError('Please enter a valid 6-digit Indian PIN code.');
+      return;
+    }
+    if (!termsAccepted) {
+      setFormError(
+        'Please tick the Terms & Conditions checkbox confirming your details are shared only for your order.'
+      );
+      return;
+    }
+
+    setPlacing(true);
+    const orderNumber = generateOrderNumber();
+    const cleanPhone = normalizePhoneDigits(phone);
+    const orderItems = items.map((i) => ({
+      productId: i.productId,
+      sku: i.sku,
+      name: i.name,
+      size: i.size,
+      price: i.price,
+      quantity: i.quantity,
+      imageUrl: i.imageUrl,
+    }));
+
+    try {
+      const orderId = await createCustomerOrder({
+        orderNumber,
+        userId: user.uid,
+        customerEmail: user.email || '',
+        customerName: fullName.trim(),
+        phone: cleanPhone,
+        address: address.trim(),
+        city: city.trim(),
+        state: stateName,
+        pincode: pincode.trim(),
+        items: orderItems,
+        subtotal: totals.subtotal,
+        shippingFee: totals.shippingFee,
+        discount: totals.discount,
+        couponCode: appliedCoupon?.code,
+        total: totals.total,
+        paymentMethod,
+        paymentRef: paymentMethod === 'UPI' ? paymentRef.trim() : undefined,
+        termsAccepted: true,
+      });
+
+      await upsertUserProfile(user, {
+        displayName: fullName.trim(),
+        phone: cleanPhone,
+        address: address.trim(),
+        city: city.trim(),
+        state: stateName,
+        pincode: pincode.trim(),
+        termsAccepted: true,
+      });
+
+      onProfileSaved({
+        userId: user.uid,
+        email: user.email || '',
+        displayName: fullName.trim(),
+        phone: cleanPhone,
+        address: address.trim(),
+        city: city.trim(),
+        state: stateName,
+        pincode: pincode.trim(),
+        termsAccepted: true,
+      });
+
+      const created: Order = {
+        id: orderId,
+        orderNumber,
+        userId: user.uid,
+        customerEmail: user.email || '',
+        customerName: fullName.trim(),
+        phone: cleanPhone,
+        address: address.trim(),
+        city: city.trim(),
+        state: stateName,
+        pincode: pincode.trim(),
+        items: orderItems,
+        subtotal: totals.subtotal,
+        shippingFee: totals.shippingFee,
+        discount: totals.discount,
+        couponCode: appliedCoupon?.code,
+        total: totals.total,
+        paymentMethod,
+        paymentRef: paymentMethod === 'UPI' ? paymentRef.trim() : undefined,
+        status: 'placed',
+        termsAccepted: true,
+      };
+
+      setConfirmedOrder(created);
+      onOrderPlaced(created);
+      onClearCart();
+      setAppliedCoupon(null);
+      setCouponInput('');
+      setCouponMsg(null);
+      setStep('confirmed');
+    } catch {
+      setFormError('Could not place your order. Please verify your details and try again.');
+    } finally {
+      setPlacing(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Shopping bag"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="animate-drawer-in w-full max-w-md bg-[#FAF9F6] h-full flex flex-col shadow-2xl">
+        {/* Drawer Header */}
+        <div className="px-5 py-4 bg-black text-white flex items-center justify-between border-b border-white/10">
+          <div className="flex items-center gap-2.5">
+            {step === 'checkout' && (
+              <button
+                type="button"
+                onClick={() => setStep('bag')}
+                className="p-1 -ml-1 text-white/80 hover:text-[#DFBE6F] cursor-pointer"
+                aria-label="Back to shopping bag"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <h2 className="font-display text-xl font-semibold tracking-wide">
+              {step === 'bag'
+                ? `Shopping Bag (${totals.itemCount})`
+                : step === 'checkout'
+                ? 'Secure Checkout'
+                : 'Order Confirmed'}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-white/80 hover:text-[#DFBE6F] cursor-pointer"
+            aria-label="Close shopping bag"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Step 1: Bag */}
+        {step === 'bag' && (
+          <>
+            {items.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                <ShoppingBag className="w-10 h-10 text-[#C9A24B] mb-3" />
+                <h3 className="font-display text-2xl text-[#111111] mb-1">
+                  Your bag is empty
+                </h3>
+                <p className="text-sm text-[#5C564E] mb-6 max-w-xs">
+                  Explore curated kurtas, sarees, lehengas, and festive sets from Fashion 612.
+                </p>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-6 py-2.5 bg-black text-white text-sm font-medium hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                >
+                  Continue Shopping
+                </button>
+              </div>
+            ) : (
+              <>
+                {totals.freeShippingRemaining > 0 ? (
+                  <div className="px-5 py-2.5 bg-[#F3F1EC] border-b border-[#E6E2DA] text-xs text-[#5C564E] tabular-nums">
+                    Add <span className="font-semibold text-[#111111]">{formatINR(totals.freeShippingRemaining)}</span> more for complimentary pan-India shipping.
+                  </div>
+                ) : (
+                  <div className="px-5 py-2.5 bg-[#F3F1EC] border-b border-[#E6E2DA] text-xs text-[#2D6A4F] font-medium">
+                    Your order qualifies for complimentary pan-India shipping.
+                  </div>
+                )}
+
+                <ul className="flex-1 overflow-y-auto px-5 divide-y divide-[#E6E2DA]">
+                  {items.map((item) => (
+                    <li
+                      key={`${item.productId}-${item.size}`}
+                      className="py-4 flex gap-3.5"
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.name}
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-24 object-cover object-top bg-[#F3F1EC] shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 flex flex-col">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-sm font-medium text-[#111111] leading-snug line-clamp-2">
+                            {item.name}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveItem(item.productId, item.size)}
+                            className="p-1 text-[#5C564E] hover:text-[#9E2A2B] cursor-pointer shrink-0"
+                            aria-label={`Remove ${item.name} size ${item.size}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <p className="text-xs text-[#5C564E] mt-0.5">
+                          Size: {item.size}
+                        </p>
+                        <div className="mt-auto pt-2 flex items-center justify-between">
+                          <div className="flex items-center border border-[#E6E2DA] bg-white">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQty(item.productId, item.size, -1)}
+                              className="w-8 h-8 flex items-center justify-center text-[#111111] hover:bg-[#F3F1EC] cursor-pointer"
+                              aria-label={`Decrease quantity of ${item.name}`}
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-8 text-center text-xs font-semibold tabular-nums">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQty(item.productId, item.size, 1)}
+                              className="w-8 h-8 flex items-center justify-center text-[#111111] hover:bg-[#F3F1EC] cursor-pointer"
+                              aria-label={`Increase quantity of ${item.name}`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <span className="text-sm font-semibold text-[#111111] tabular-nums">
+                            {formatINR(item.price * item.quantity)}
+                          </span>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+
+                {/* Coupon + Totals */}
+                <div className="border-t border-[#E6E2DA] bg-white p-5 space-y-4">
+                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Tag className="w-3.5 h-3.5 text-[#5C564E] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={couponInput}
+                        onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                        placeholder="Coupon (try WELCOME10)"
+                        aria-label="Coupon code"
+                        className="w-full pl-8 pr-3 py-2 border border-[#E6E2DA] text-xs uppercase text-[#111111] focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={checkingCoupon}
+                      className="px-4 py-2 border border-[#111111] text-xs font-semibold text-[#111111] hover:bg-black hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {checkingCoupon ? '...' : 'Apply'}
+                    </button>
+                  </form>
+                  {couponMsg && (
+                    <p
+                      className={`text-xs -mt-2 ${
+                        couponMsg.kind === 'ok' ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
+                      }`}
+                    >
+                      {couponMsg.text}
+                    </p>
+                  )}
+
+                  <dl className="space-y-1.5 text-sm tabular-nums">
+                    <div className="flex justify-between text-[#5C564E]">
+                      <dt>Subtotal</dt>
+                      <dd>{formatINR(totals.subtotal)}</dd>
+                    </div>
+                    {totals.discount > 0 && (
+                      <div className="flex justify-between text-[#2D6A4F]">
+                        <dt>Coupon ({appliedCoupon?.code})</dt>
+                        <dd>-{formatINR(totals.discount)}</dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-[#5C564E]">
+                      <dt>Shipping</dt>
+                      <dd>{totals.shippingFee === 0 ? 'Free' : formatINR(totals.shippingFee)}</dd>
+                    </div>
+                    <div className="flex justify-between text-base font-semibold text-[#111111] pt-2 border-t border-[#E6E2DA]">
+                      <dt>Total</dt>
+                      <dd>{formatINR(totals.total)}</dd>
+                    </div>
+                  </dl>
+
+                  <button
+                    type="button"
+                    onClick={() => setStep('checkout')}
+                    className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                  >
+                    Proceed to Checkout · {formatINR(totals.total)}
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {/* Step 2: Mandatory Sign-Up + Full Buyer Details + Terms & Conditions */}
+        {step === 'checkout' && (
+          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {!user ? (
+              <div className="bg-white border border-[#E6E2DA] p-5 text-center space-y-4">
+                <ShieldCheck className="w-10 h-10 text-[#C9A24B] mx-auto" />
+                <div>
+                  <h3 className="font-display text-2xl text-[#111111] mb-1">
+                    {siteTexts.checkoutGateTitle}
+                  </h3>
+                  <p className="text-xs text-[#5C564E] leading-relaxed">
+                    {siteTexts.checkoutGateSubtitle}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={async () => {
+                    setAuthError('');
+                    setSigningIn(true);
+                    try {
+                      const res = await onSignInGoogle();
+                      if (!res.ok && res.error) {
+                        setAuthError(res.error);
+                      }
+                    } finally {
+                      setSigningIn(false);
+                    }
+                  }}
+                  className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {signingIn ? 'Opening Google sign-in...' : 'Sign Up / Continue with Google'}
+                </button>
+
+                {authError && (
+                  <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 text-left">
+                    {authError}
+                  </p>
+                )}
+
+                <div className="pt-3 border-t border-[#E6E2DA] text-[11px] text-[#5C564E] text-left leading-relaxed">
+                  <strong className="text-[#111111]">Privacy Promise:</strong> Your name, mobile number, and full delivery address are visible only to Fashion 612 admins and used strictly to ship your order.
+                </div>
+              </div>
+            ) : (
+              <form id="checkout-form" onSubmit={handlePlaceOrder} className="space-y-4">
+                <div className="bg-[#FFF9ED] border border-[#C9A24B]/50 px-3 py-2.5 flex items-start gap-2 text-[11px] text-[#3B3630]">
+                  <ShieldCheck className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
+                  <span>
+                    All details below are strictly private and shared only with Fashion 612 admins for delivering your order.
+                  </span>
+                </div>
+
+                <div>
+                  <label htmlFor="co-name" className="block text-xs font-medium text-[#111111] mb-1">
+                    Full Name *
+                  </label>
+                  <input
+                    id="co-name"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="e.g., Priya Nair"
+                    className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="co-phone" className="block text-xs font-medium text-[#111111] mb-1">
+                    Mobile Number (WhatsApp updates) *
+                  </label>
+                  <input
+                    id="co-phone"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="co-address" className="block text-xs font-medium text-[#111111] mb-1">
+                    Complete Delivery Address *
+                  </label>
+                  <textarea
+                    id="co-address"
+                    required
+                    rows={2}
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="House / Flat no., Building, Street, Landmark"
+                    className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm focus:outline-none focus:border-[#111111] resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="co-city" className="block text-xs font-medium text-[#111111] mb-1">
+                      City *
+                    </label>
+                    <input
+                      id="co-city"
+                      type="text"
+                      required
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      placeholder="Mumbai"
+                      className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="co-pin" className="block text-xs font-medium text-[#111111] mb-1">
+                      PIN Code *
+                    </label>
+                    <input
+                      id="co-pin"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={pincode}
+                      onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="400001"
+                      className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="co-state" className="block text-xs font-medium text-[#111111] mb-1">
+                    State *
+                  </label>
+                  <select
+                    id="co-state"
+                    value={stateName}
+                    onChange={(e) => setStateName(e.target.value)}
+                    className="w-full bg-white border border-[#E6E2DA] px-3 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                  >
+                    {INDIAN_STATES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Payment Method */}
+                <fieldset className="pt-1">
+                  <legend className="text-xs font-semibold uppercase tracking-wide text-[#111111] mb-2">
+                    Payment Method
+                  </legend>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {(['COD', 'UPI'] as PaymentMethod[]).map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => setPaymentMethod(method)}
+                        className={`p-3 text-left border transition-colors cursor-pointer ${
+                          paymentMethod === method
+                            ? 'bg-black text-white border-black'
+                            : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">
+                          {method === 'COD' ? 'Cash on Delivery' : 'UPI / Pre-paid'}
+                        </div>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            paymentMethod === method ? 'text-[#DFBE6F]' : 'text-[#5C564E]'
+                          }`}
+                        >
+                          {method === 'COD' ? 'Pay at doorstep' : 'Fast confirmation'}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
+
+                {paymentMethod === 'UPI' && (
+                  <div className="bg-[#F3F1EC] p-3.5 space-y-2 text-xs">
+                    <p className="text-[#111111]">
+                      Send <span className="font-semibold tabular-nums">{formatINR(totals.total)}</span> to UPI ID:{' '}
+                      <span className="font-mono font-semibold select-all">{storeConfig.upiId}</span>
+                    </p>
+                    <input
+                      type="text"
+                      value={paymentRef}
+                      onChange={(e) => setPaymentRef(e.target.value)}
+                      placeholder="UTR / UPI Transaction Ref (optional)"
+                      aria-label="UPI Transaction Reference"
+                      className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-xs focus:outline-none focus:border-[#111111]"
+                    />
+                  </div>
+                )}
+
+                {/* Mandatory Privacy Terms & Conditions Checkbox */}
+                <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#111111]">
+                      {siteTexts.termsTitle}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowTermsDetail((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer shrink-0"
+                    >
+                      <span>{showTermsDetail ? 'Hide' : 'Read Terms'}</span>
+                      {showTermsDetail ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {showTermsDetail && (
+                    <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3 text-[11px] text-[#5C564E] whitespace-pre-line leading-relaxed max-h-44 overflow-y-auto">
+                      {siteTexts.termsBody}
+                    </div>
+                  )}
+
+                  <label className="flex items-start gap-2.5 text-[11px] text-[#3B3630] leading-relaxed cursor-pointer">
+                    <input
+                      id="co-terms"
+                      type="checkbox"
+                      checked={termsAccepted}
+                      onChange={(e) => setTermsAccepted(e.target.checked)}
+                      className="mt-0.5 accent-black shrink-0"
+                    />
+                    <span>{siteTexts.termsCheckboxLabel}</span>
+                  </label>
+                </div>
+
+                {formError && (
+                  <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                    {formError}
+                  </p>
+                )}
+
+                <div className="border-t border-[#E6E2DA] pt-3 flex items-center justify-between text-sm font-semibold text-[#111111] tabular-nums">
+                  <span>Order Total ({totals.itemCount} items)</span>
+                  <span>{formatINR(totals.total)}</span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={placing}
+                  className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {placing ? 'Placing Order...' : `Confirm Order · ${formatINR(totals.total)}`}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* Step 3: Confirmation */}
+        {step === 'confirmed' && confirmedOrder && (
+          <div className="flex-1 overflow-y-auto p-6 flex flex-col items-center text-center justify-center">
+            <CheckCircle2 className="w-12 h-12 text-[#2D6A4F] mb-3" />
+            <h3 className="font-display text-3xl text-[#111111] mb-1">
+              Thank You, {confirmedOrder.customerName.split(' ')[0]}
+            </h3>
+            <p className="text-sm text-[#5C564E] mb-4">
+              Order <span className="font-mono font-semibold text-[#111111]">{confirmedOrder.orderNumber}</span> has been placed.
+            </p>
+
+            <div className="w-full bg-white border border-[#E6E2DA] p-4 text-left text-xs space-y-2 mb-6 tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#5C564E]">Payment</span>
+                <span className="font-medium text-[#111111]">{confirmedOrder.paymentMethod}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#5C564E]">Total Amount</span>
+                <span className="font-semibold text-[#111111]">{formatINR(confirmedOrder.total)}</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-[#5C564E] shrink-0">Deliver to</span>
+                <span className="text-[#111111] text-right">
+                  {confirmedOrder.city}, {confirmedOrder.state} - {confirmedOrder.pincode}
+                </span>
+              </div>
+            </div>
+
+            <a
+              href={buildWhatsAppOrderUrl(storeConfig.whatsappNumber, confirmedOrder)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 bg-[#C9A24B] text-black text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#B08B36] transition-colors mb-3"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Send Order on WhatsApp</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStep('bag');
+                onClose();
+              }}
+              className="w-full py-2.5 border border-[#E6E2DA] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+            >
+              Continue Shopping
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

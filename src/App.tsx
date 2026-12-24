@@ -1,0 +1,903 @@
+import {
+  Check,
+  Heart,
+  Home,
+  LayoutGrid,
+  MapPin,
+  Package,
+  RotateCcw,
+  ShieldCheck,
+  Truck,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
+import {
+  CATEGORIES,
+  CATEGORY_THUMBNAILS,
+  DEFAULT_SITE_TEXTS,
+  DEFAULT_STORE_CONFIG,
+  STARTER_PRODUCTS,
+} from './constants';
+import {
+  AppView,
+  CartItem,
+  Product,
+  ProductCategory,
+  StorePublicConfig,
+  StoreSiteTexts,
+  UserProfile,
+} from './types';
+import { auth, googleProvider, testConnection } from './firebase';
+import {
+  checkAndClaimAdmin,
+  fetchPublicProducts,
+  fetchSiteTexts,
+  fetchStorePublicConfig,
+  fetchUserProfile,
+  fetchWishlistIds,
+  toggleWishlistDoc,
+} from './services/store';
+import { isValidIndianPincode } from './utils/commerce';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Header } from './components/Header';
+import { Footer } from './components/Footer';
+import { ProductCard } from './components/ProductCard';
+import { ProductDetailModal } from './components/ProductDetailModal';
+import { CartDrawer } from './components/CartDrawer';
+import { LoginView } from './components/LoginView';
+import { AccountView } from './components/AccountView';
+import { AdminView } from './components/AdminView';
+
+const CART_STORAGE_KEY = 'fashion612_cart_v1';
+const WISHLIST_STORAGE_KEY = 'fashion612_wishlist_v1';
+const DELIVERY_STORAGE_KEY = 'fashion612_delivery_v1';
+
+interface DeliveryLocation {
+  city: string;
+  pincode: string;
+}
+
+function readStoredJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function FashionStoreApp() {
+  const [view, setView] = useState<AppView>('store');
+  const [accountInitialTab, setAccountInitialTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+
+  const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(DEFAULT_STORE_CONFIG);
+  const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(DEFAULT_SITE_TEXTS);
+  const [products, setProducts] = useState<Product[]>(STARTER_PRODUCTS);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  const [activeCategory, setActiveCategory] = useState<ProductCategory | 'All'>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
+
+  const [delivery, setDelivery] = useState<DeliveryLocation>(() =>
+    readStoredJson<DeliveryLocation>(DELIVERY_STORAGE_KEY, { city: '', pincode: '' })
+  );
+  const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const [draftCity, setDraftCity] = useState('');
+  const [draftPin, setDraftPin] = useState('');
+  const [deliveryErr, setDeliveryErr] = useState('');
+
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    readStoredJson<CartItem[]>(CART_STORAGE_KEY, [])
+  );
+  const [cartOpen, setCartOpen] = useState(false);
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() =>
+    readStoredJson<string[]>(WISHLIST_STORAGE_KEY, [])
+  );
+  const [bagToast, setBagToast] = useState('');
+
+  const catalogRef = useRef<HTMLElement | null>(null);
+  const storyRef = useRef<HTMLElement | null>(null);
+  const categoryRailRef = useRef<HTMLElement | null>(null);
+  const signInInFlightRef = useRef(false);
+
+  const refreshCatalog = useCallback(async () => {
+    const live = await fetchPublicProducts();
+    if (live.length > 0) {
+      setProducts(live);
+    } else {
+      setProducts(STARTER_PRODUCTS);
+    }
+  }, []);
+
+  // Boot connection check + public catalog, store config & editable texts
+  useEffect(() => {
+    testConnection();
+    fetchStorePublicConfig().then((cfg) => setStoreConfig(cfg));
+    fetchSiteTexts().then((texts) => setSiteTexts(texts));
+    refreshCatalog();
+  }, [refreshCatalog]);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        try {
+          const [adminFlag, userProf, cloudWishlist] = await Promise.all([
+            checkAndClaimAdmin(nextUser),
+            fetchUserProfile(nextUser.uid),
+            fetchWishlistIds(nextUser.uid),
+          ]);
+          setIsAdmin(adminFlag);
+          setProfile(userProf);
+          if (cloudWishlist.length > 0) {
+            setWishlistIds((prev) => Array.from(new Set([...prev, ...cloudWishlist])));
+          }
+        } catch {
+          setIsAdmin(false);
+        }
+      } else {
+        setIsAdmin(false);
+        setProfile(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Persist guest cart, wishlist & delivery PIN locally
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(wishlistIds));
+    } catch {
+      // ignore
+    }
+  }, [wishlistIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DELIVERY_STORAGE_KEY, JSON.stringify(delivery));
+    } catch {
+      // ignore
+    }
+  }, [delivery]);
+
+  const showToast = (msg: string) => {
+    setBagToast(msg);
+    window.setTimeout(() => setBagToast(''), 2200);
+  };
+
+  const handleSignInGoogle = async (): Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    error?: string;
+  }> => {
+    if (signInInFlightRef.current) {
+      return { ok: false, cancelled: true };
+    }
+    signInInFlightRef.current = true;
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result.user) {
+        const [adminFlag, userProf] = await Promise.all([
+          checkAndClaimAdmin(result.user),
+          fetchUserProfile(result.user.uid),
+        ]);
+        setIsAdmin(adminFlag);
+        setProfile(userProf);
+        const incomplete =
+          !userProf?.phone ||
+          !userProf?.address ||
+          !userProf?.pincode ||
+          !userProf?.termsAccepted;
+        if (view === 'login') {
+          if (adminFlag) {
+            setView('admin');
+          } else {
+            setAccountInitialTab(incomplete ? 'profile' : 'orders');
+            setView('account');
+          }
+        }
+      }
+      return { ok: true };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('cancelled-popup-request')
+      ) {
+        return { ok: false, cancelled: true, error: 'Sign-in was cancelled.' };
+      }
+      if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+        return {
+          ok: false,
+          error:
+            'Popup was blocked by your browser. Please allow popups for this site and try again.',
+        };
+      }
+      return {
+        ok: false,
+        error: 'Could not complete Google sign-in. Please allow popups and try again.',
+      };
+    } finally {
+      signInInFlightRef.current = false;
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setView('store');
+  };
+
+  const handleAddToBag = (product: Product, size: string) => {
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (item) => item.productId === product.id && item.size === size
+      );
+      if (idx >= 0) {
+        return prev.map((item, i) =>
+          i === idx ? { ...item, quantity: Math.min(20, item.quantity + 1) } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          sku: product.sku,
+          name: product.name,
+          category: product.category,
+          size,
+          price: product.price,
+          mrp: product.mrp,
+          quantity: 1,
+          imageUrl: product.imageUrl,
+        },
+      ];
+    });
+    showToast(`Added ${product.name} (${size}) to bag`);
+  };
+
+  const handleUpdateQty = (productId: string, size: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.productId === productId && item.size === size
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveItem = (productId: string, size: string) => {
+    setCart((prev) =>
+      prev.filter((item) => !(item.productId === productId && item.size === size))
+    );
+  };
+
+  const handleToggleWishlist = async (productId: string) => {
+    const exists = wishlistIds.includes(productId);
+    const next = exists
+      ? wishlistIds.filter((id) => id !== productId)
+      : [...wishlistIds, productId];
+    setWishlistIds(next);
+    if (user) {
+      try {
+        await toggleWishlistDoc(user.uid, productId, !exists);
+      } catch {
+        // local state kept
+      }
+    }
+  };
+
+  const openAccountTab = (tab: 'orders' | 'wishlist' | 'profile') => {
+    if (!user) {
+      setView('login');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setAccountInitialTab(tab);
+    setView('account');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const scrollToCatalog = (cat?: ProductCategory | 'All') => {
+    if (cat) setActiveCategory(cat);
+    if (view !== 'store') {
+      setView('store');
+      window.setTimeout(() => {
+        catalogRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } else {
+      catalogRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const scrollToStory = () => {
+    if (view !== 'store') {
+      setView('store');
+      window.setTimeout(() => {
+        storyRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } else {
+      storyRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const handleOpenDelivery = () => {
+    setDraftCity(delivery.city || profile?.city || '');
+    setDraftPin(delivery.pincode || profile?.pincode || '');
+    setDeliveryErr('');
+    setDeliveryModalOpen(true);
+  };
+
+  const handleSaveDelivery = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPin = draftPin.replace(/\D/g, '');
+    if (!isValidIndianPincode(cleanPin)) {
+      setDeliveryErr('Please enter a valid 6-digit Indian PIN code.');
+      return;
+    }
+    setDelivery({ city: draftCity.trim(), pincode: cleanPin });
+    setDeliveryModalOpen(false);
+    showToast(`Delivery location set to ${draftCity.trim() ? `${draftCity.trim()} - ` : ''}${cleanPin}`);
+  };
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = products.filter((p) => {
+      if (activeCategory !== 'All' && p.category !== activeCategory) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        (p.fabric || '').toLowerCase().includes(q) ||
+        (p.color || '').toLowerCase().includes(q)
+      );
+    });
+    if (sortBy === 'price-asc') return [...list].sort((a, b) => a.price - b.price);
+    if (sortBy === 'price-desc') return [...list].sort((a, b) => b.price - a.price);
+    return [...list].sort((a, b) => Number(b.featured) - Number(a.featured));
+  }, [products, activeCategory, searchQuery, sortBy]);
+
+  const cartCount = cart.reduce((s, item) => s + item.quantity, 0);
+  const firstName =
+    (profile?.displayName || user?.displayName || '').trim().split(/\s+/)[0] || '';
+
+  const activeCity = delivery.city || profile?.city || '';
+  const activePin = delivery.pincode || profile?.pincode || '';
+  const deliveryLabel = activePin
+    ? `Delivering to ${activeCity ? `${activeCity} - ` : ''}${activePin}`
+    : siteTexts.deliveryEmptyLabel;
+
+  const categoryCards: Array<{ key: ProductCategory | 'All'; label: string }> = [
+    { key: 'All', label: siteTexts.allCategoryLabel || 'For You' },
+    ...CATEGORIES.map((c) => ({ key: c, label: c })),
+  ];
+
+  if (view === 'admin' && user && isAdmin) {
+    return (
+      <AdminView
+        user={user}
+        storeConfig={storeConfig}
+        siteTexts={siteTexts}
+        onStoreConfigChanged={setStoreConfig}
+        onSiteTextsChanged={setSiteTexts}
+        onCatalogChanged={refreshCatalog}
+        onBackToStore={() => setView('store')}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#111111] pb-16 md:pb-0">
+      <Header
+        activeView={view}
+        cartCount={cartCount}
+        wishlistCount={wishlistIds.length}
+        isSignedIn={Boolean(user)}
+        isAdmin={isAdmin}
+        userFirstName={firstName || undefined}
+        greetingPrefix={siteTexts.greetingPrefix}
+        searchPlaceholder={siteTexts.searchPlaceholder}
+        searchQuery={searchQuery}
+        deliveryLabel={deliveryLabel}
+        announcement={storeConfig.announcement}
+        onNavigate={(next) => {
+          if (next === 'admin' && !isAdmin) {
+            setView(user ? 'account' : 'login');
+            return;
+          }
+          if (next === 'account') {
+            openAccountTab('orders');
+            return;
+          }
+          if (next === 'track') {
+            openAccountTab('orders');
+            return;
+          }
+          setView(next);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenWishlist={() => openAccountTab('wishlist')}
+        onOpenDelivery={handleOpenDelivery}
+        onSearchChange={(q) => {
+          setSearchQuery(q);
+          if (view !== 'store') setView('store');
+        }}
+        onJumpToCatalog={() => scrollToCatalog()}
+        onJumpToStory={scrollToStory}
+      />
+
+      {/* Subtle Add-to-Bag Feedback */}
+      {bagToast && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 bg-black text-white px-5 py-2.5 text-xs font-medium shadow-xl flex items-center gap-3 whitespace-nowrap max-w-[92vw]"
+        >
+          <span className="truncate">{bagToast}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setBagToast('');
+              setCartOpen(true);
+            }}
+            className="text-[#DFBE6F] underline cursor-pointer shrink-0"
+          >
+            View Bag
+          </button>
+        </div>
+      )}
+
+      <main className="flex-1">
+        {view === 'login' && (
+          <LoginView
+            isSignedIn={Boolean(user)}
+            siteTexts={siteTexts}
+            onSignInGoogle={handleSignInGoogle}
+            onBack={() => setView('store')}
+            onGoAccount={() => openAccountTab('orders')}
+          />
+        )}
+
+        {(view === 'account' || view === 'track') && authReady && user && (
+          <AccountView
+            user={user}
+            profile={profile}
+            isAdmin={isAdmin}
+            products={products}
+            wishlistIds={wishlistIds}
+            storeConfig={storeConfig}
+            siteTexts={siteTexts}
+            initialTab={accountInitialTab}
+            needsOnboarding={
+              !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
+            }
+            onSignOut={handleSignOut}
+            onOpenAdmin={() => setView('admin')}
+            onSelectProduct={setSelectedProduct}
+            onToggleWishlist={handleToggleWishlist}
+            onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
+            onProfileSaved={setProfile}
+          />
+        )}
+
+        {view === 'store' && (
+          <>
+            {/* Horizontal Quick-Category Thumbnail Rail (screenshot-inspired mobile-first layout) */}
+            <section
+              ref={categoryRailRef}
+              aria-label="Browse by category"
+              className="bg-white border-b border-[#E6E2DA]"
+            >
+              <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-5">
+                <div
+                  role="tablist"
+                  aria-label="Filter collection by category"
+                  className="flex items-start gap-3 sm:gap-4 overflow-x-auto pb-1.5 -mx-3 px-3 sm:mx-0 sm:px-0"
+                >
+                  {categoryCards.map(({ key, label }) => {
+                    const active = activeCategory === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveCategory(key)}
+                        className="relative flex flex-col items-center shrink-0 w-[76px] sm:w-[96px] group cursor-pointer focus-visible:outline-none"
+                      >
+                        <div
+                          className={`relative w-[68px] h-[68px] sm:w-[86px] sm:h-[86px] rounded-xl overflow-hidden bg-[#F3F1EC] border-2 transition-all ${
+                            active
+                              ? 'border-[#C9A24B] shadow-sm'
+                              : 'border-transparent group-hover:border-[#DCD6CC]'
+                          }`}
+                        >
+                          <img
+                            src={CATEGORY_THUMBNAILS[key]}
+                            alt={label}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </div>
+                        {active && (
+                          <span className="absolute top-[57px] sm:top-[75px] w-4 h-4 rounded-full bg-black border border-[#C9A24B] text-[#DFBE6F] flex items-center justify-center">
+                            <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                          </span>
+                        )}
+                        <span
+                          className={`mt-2.5 text-[11px] sm:text-xs leading-tight text-center line-clamp-2 ${
+                            active ? 'font-semibold text-[#111111]' : 'font-medium text-[#5C564E]'
+                          }`}
+                        >
+                          {label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* Dense Product Feed (2-col mobile / 3-col tablet / 4-col desktop) */}
+            <section
+              ref={catalogRef}
+              id="collection"
+              className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 py-5 sm:py-8"
+            >
+              <div className="flex items-end justify-between gap-3 mb-4 px-0.5 sm:px-0">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#5C564E]">
+                    {siteTexts.collectionEyebrow} · {filteredProducts.length} styles
+                  </p>
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#111111] truncate">
+                    {activeCategory === 'All' ? siteTexts.collectionHeading : activeCategory}
+                  </h1>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <label htmlFor="sort-select" className="hidden sm:inline text-xs text-[#5C564E]">
+                    Sort
+                  </label>
+                  <select
+                    id="sort-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                    className="bg-white border border-[#DCD6CC] px-2.5 py-1.5 text-xs font-medium text-[#111111] rounded focus:outline-none focus:border-[#111111]"
+                  >
+                    <option value="featured">Popular</option>
+                    <option value="price-asc">Price: Low to High</option>
+                    <option value="price-desc">Price: High to Low</option>
+                  </select>
+                </div>
+              </div>
+
+              {filteredProducts.length === 0 ? (
+                <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA]">
+                  <h2 className="font-display text-2xl text-[#111111] mb-1">
+                    No matching pieces found
+                  </h2>
+                  <p className="text-sm text-[#5C564E] mb-5">
+                    Try clearing your search or choosing another category.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveCategory('All');
+                      setSearchQuery('');
+                    }}
+                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                  >
+                    View All Pieces
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
+                  {filteredProducts.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      offerBadgeText={siteTexts.offerBadgeText}
+                      isWishlisted={wishlistIds.includes(product.id)}
+                      onSelect={setSelectedProduct}
+                      onToggleWishlist={handleToggleWishlist}
+                      onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Brand Story & Trust Promise */}
+            <section
+              ref={storyRef}
+              id="story"
+              className="bg-[#F3F1EC] border-t border-[#E6E2DA] mt-6"
+            >
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  <div className="lg:col-span-5">
+                    <p className="text-xs tracking-[0.2em] uppercase text-[#A68232] mb-2">
+                      {siteTexts.storyEyebrow}
+                    </p>
+                    <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#111111] leading-tight text-balance">
+                      {siteTexts.storyHeading}
+                    </h2>
+                  </div>
+
+                  <div className="lg:col-span-7 space-y-6">
+                    <p className="text-sm text-[#5C564E] leading-relaxed max-w-2xl">
+                      {siteTexts.storyBody}
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-5 border-t border-[#E6E2DA]">
+                      <div>
+                        <Truck className="w-5 h-5 text-[#A68232] mb-2" />
+                        <h3 className="text-sm font-semibold text-[#111111] mb-1">
+                          {siteTexts.trustOneTitle}
+                        </h3>
+                        <p className="text-xs text-[#5C564E] leading-relaxed">
+                          {siteTexts.trustOneBody}
+                        </p>
+                      </div>
+                      <div>
+                        <ShieldCheck className="w-5 h-5 text-[#A68232] mb-2" />
+                        <h3 className="text-sm font-semibold text-[#111111] mb-1">
+                          {siteTexts.trustTwoTitle}
+                        </h3>
+                        <p className="text-xs text-[#5C564E] leading-relaxed">
+                          {siteTexts.trustTwoBody}
+                        </p>
+                      </div>
+                      <div>
+                        <RotateCcw className="w-5 h-5 text-[#A68232] mb-2" />
+                        <h3 className="text-sm font-semibold text-[#111111] mb-1">
+                          {siteTexts.trustThreeTitle}
+                        </h3>
+                        <p className="text-xs text-[#5C564E] leading-relaxed">
+                          {siteTexts.trustThreeBody}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+      </main>
+
+      <Footer
+        config={storeConfig}
+        siteTexts={siteTexts}
+        onNavigate={(next) => {
+          if (next === 'account' || next === 'track') {
+            openAccountTab('orders');
+            return;
+          }
+          setView(next);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onSelectCategory={(cat) => scrollToCatalog(cat)}
+      />
+
+      {/* Slim Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E6E2DA] grid grid-cols-5 h-[58px]"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setView('store');
+            setActiveCategory('All');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            view === 'store' && activeCategory === 'All'
+              ? 'text-[#A68232]'
+              : 'text-[#5C564E]'
+          }`}
+        >
+          <Home className="w-5 h-5" />
+          <span>Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setView('store');
+            window.setTimeout(() => {
+              categoryRailRef.current?.scrollIntoView({ behavior: 'smooth' });
+            }, 40);
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            view === 'store' && activeCategory !== 'All'
+              ? 'text-[#A68232]'
+              : 'text-[#5C564E]'
+          }`}
+        >
+          <LayoutGrid className="w-5 h-5" />
+          <span>Categories</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openAccountTab('wishlist')}
+          className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            view === 'account' && accountInitialTab === 'wishlist'
+              ? 'text-[#A68232]'
+              : 'text-[#5C564E]'
+          }`}
+        >
+          <Heart className="w-5 h-5" />
+          <span>Wishlist</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openAccountTab('orders')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            (view === 'account' || view === 'track') && accountInitialTab === 'orders'
+              ? 'text-[#A68232]'
+              : 'text-[#5C564E]'
+          }`}
+        >
+          <Package className="w-5 h-5" />
+          <span>My Orders</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => (user ? openAccountTab('profile') : setView('login'))}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
+            view === 'login' || (view === 'account' && accountInitialTab === 'profile')
+              ? 'text-[#A68232]'
+              : 'text-[#5C564E]'
+          }`}
+        >
+          <UserIcon className="w-5 h-5" />
+          <span>{user ? 'Account' : 'Sign Up'}</span>
+        </button>
+      </nav>
+
+      {/* Delivery Location Modal */}
+      {deliveryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set delivery PIN code"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeliveryModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveDelivery}
+            className="w-full max-w-sm bg-white p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-[#A68232]" />
+                <h2 className="font-display text-2xl text-[#111111]">Delivery Location</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryModalOpen(false)}
+                className="p-1 text-[#5C564E] hover:text-[#111111] cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#5C564E]">
+              Enter your city and 6-digit Indian PIN code for delivery availability updates.
+            </p>
+            <div>
+              <label htmlFor="dl-city" className="block text-xs font-medium mb-1">
+                City
+              </label>
+              <input
+                id="dl-city"
+                value={draftCity}
+                onChange={(e) => setDraftCity(e.target.value)}
+                placeholder="e.g., Thane"
+                className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+              />
+            </div>
+            <div>
+              <label htmlFor="dl-pin" className="block text-xs font-medium mb-1">
+                PIN Code *
+              </label>
+              <input
+                id="dl-pin"
+                required
+                inputMode="numeric"
+                maxLength={6}
+                value={draftPin}
+                onChange={(e) => setDraftPin(e.target.value.replace(/\D/g, ''))}
+                placeholder="400612"
+                className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+              />
+            </div>
+            {deliveryErr && <p className="text-xs text-[#9E2A2B]">{deliveryErr}</p>}
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+            >
+              Save Location
+            </button>
+          </form>
+        </div>
+      )}
+
+      <ProductDetailModal
+        product={selectedProduct}
+        storeConfig={storeConfig}
+        user={user}
+        isWishlisted={selectedProduct ? wishlistIds.includes(selectedProduct.id) : false}
+        onClose={() => setSelectedProduct(null)}
+        onAddToBag={handleAddToBag}
+        onToggleWishlist={handleToggleWishlist}
+        onRequireLogin={() => {
+          setSelectedProduct(null);
+          setView('login');
+        }}
+      />
+
+      <CartDrawer
+        open={cartOpen}
+        items={cart}
+        storeConfig={storeConfig}
+        siteTexts={siteTexts}
+        user={user}
+        profile={profile}
+        onClose={() => setCartOpen(false)}
+        onUpdateQty={handleUpdateQty}
+        onRemoveItem={handleRemoveItem}
+        onClearCart={() => setCart([])}
+        onSignInGoogle={handleSignInGoogle}
+        onProfileSaved={setProfile}
+        onOrderPlaced={() => showToast('Order placed! View status in My Orders.')}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <FashionStoreApp />
+    </ErrorBoundary>
+  );
+}
