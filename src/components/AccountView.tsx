@@ -44,7 +44,9 @@ interface AccountViewProps {
   storeConfig: StorePublicConfig;
   siteTexts: StoreSiteTexts;
   initialTab?: 'orders' | 'wishlist' | 'profile';
+  ordersRefreshKey?: number;
   needsOnboarding?: boolean;
+  onTabChange?: (tab: 'orders' | 'wishlist' | 'profile') => void;
   onSignOut: () => Promise<void>;
   onOpenAdmin: () => void;
   onSelectProduct: (product: Product) => void;
@@ -72,7 +74,9 @@ export function AccountView({
   storeConfig,
   siteTexts,
   initialTab = 'orders',
+  ordersRefreshKey = 0,
   needsOnboarding = false,
+  onTabChange,
   onSignOut,
   onOpenAdmin,
   onSelectProduct,
@@ -83,6 +87,8 @@ export function AccountView({
   const [tab, setTab] = useState<'orders' | 'wishlist' | 'profile'>(initialTab);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
+  const [ordersError, setOrdersError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(profile?.displayName || user.displayName || '');
@@ -113,12 +119,18 @@ export function AccountView({
   useEffect(() => {
     let active = true;
     setLoadingOrders(true);
+    setOrdersError('');
     fetchCustomerOrders(user.uid)
       .then((list) => {
         if (active) setOrders(list);
       })
       .catch(() => {
-        if (active) setOrders([]);
+        if (active) {
+          setOrders([]);
+          setOrdersError(
+            'Could not load your orders right now. Please check your connection and try again.'
+          );
+        }
       })
       .finally(() => {
         if (active) setLoadingOrders(false);
@@ -126,7 +138,7 @@ export function AccountView({
     return () => {
       active = false;
     };
-  }, [user.uid]);
+  }, [user.uid, ordersRefreshKey, retryCount]);
 
   const handleCancelOrder = async (orderId: string) => {
     setCancellingId(orderId);
@@ -282,7 +294,10 @@ export function AccountView({
           <button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
+            onClick={() => {
+              setTab(t.id);
+              onTabChange?.(t.id);
+            }}
             className={`px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-white text-[#111111] shadow-sm'
@@ -298,7 +313,21 @@ export function AccountView({
       {tab === 'orders' && (
         <div>
           {loadingOrders ? (
-            <p className="text-sm text-[#5C564E]">Loading your orders...</p>
+            <div className="bg-white border border-[#E6E2DA] p-8 text-center text-sm text-[#5C564E]">
+              Loading your orders...
+            </div>
+          ) : ordersError ? (
+            <div className="bg-white border border-[#E6E2DA] p-8 text-center space-y-3">
+              <AlertCircle className="w-7 h-7 text-[#9E2A2B] mx-auto" />
+              <p className="text-sm text-[#9E2A2B]">{ordersError}</p>
+              <button
+                type="button"
+                onClick={() => setRetryCount((n) => n + 1)}
+                className="px-5 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
           ) : orders.length === 0 ? (
             <div className="bg-white border border-[#E6E2DA] p-10 text-center">
               <Package className="w-8 h-8 text-[#C9A24B] mx-auto mb-3" />

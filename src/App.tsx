@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
@@ -77,6 +79,8 @@ function readStoredJson<T>(key: string, fallback: T): T {
 function FashionStoreApp() {
   const [view, setView] = useState<AppView>('store');
   const [accountInitialTab, setAccountInitialTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
+  const [redirectAuthError, setRedirectAuthError] = useState('');
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -188,15 +192,95 @@ function FashionStoreApp() {
     window.setTimeout(() => setBagToast(''), 2200);
   };
 
+  // Handle redirect sign-in result on boot (important for Android/mobile Chrome)
+  useEffect(() => {
+    getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          setRedirectAuthError('');
+          showToast('Signed in successfully!');
+        }
+      })
+      .catch((err) => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/unauthorized-domain') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+          setRedirectAuthError(
+            `Google sign-in is blocked because "${host}" is not authorized in Firebase. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+          );
+        }
+      });
+  }, []);
+
+  const classifyAuthError = (err: unknown): { ok: false; cancelled?: boolean; error: string; code: string } => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    const msg = err instanceof Error ? err.message : '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+    if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+      return {
+        ok: false,
+        code: 'auth/unauthorized-domain',
+        error: `Google sign-in is blocked because "${host}" is not in Firebase Authorized Domains. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+      };
+    }
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('popup-closed-by-user') ||
+      msg.includes('cancelled-popup-request')
+    ) {
+      return {
+        ok: false,
+        cancelled: true,
+        code: code || 'auth/popup-closed-by-user',
+        error: 'Sign-in was cancelled. If the popup closed automatically on your phone, tap "Use Redirect Sign-In" below.',
+      };
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      msg.includes('popup-blocked')
+    ) {
+      return {
+        ok: false,
+        code: code || 'auth/popup-blocked',
+        error: 'Popup was blocked by your browser. Tap "Use Redirect Sign-In" below to sign in without a popup.',
+      };
+    }
+    if (code === 'auth/network-request-failed') {
+      return {
+        ok: false,
+        code,
+        error: 'Network error during sign-in. Check your internet connection and try again.',
+      };
+    }
+    return {
+      ok: false,
+      code,
+      error: code
+        ? `Could not complete Google sign-in (${code}). Please try "Use Redirect Sign-In" below.`
+        : 'Could not complete Google sign-in. Please allow popups or tap "Use Redirect Sign-In" below.',
+    };
+  };
+
   const handleSignInGoogle = async (): Promise<{
     ok: boolean;
     cancelled?: boolean;
     error?: string;
+    code?: string;
   }> => {
     if (signInInFlightRef.current) {
       return { ok: false, cancelled: true };
     }
     signInInFlightRef.current = true;
+    setRedirectAuthError('');
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
@@ -222,32 +306,20 @@ function FashionStoreApp() {
       }
       return { ok: true };
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      const msg = err instanceof Error ? err.message : '';
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        msg.includes('popup-closed-by-user') ||
-        msg.includes('cancelled-popup-request')
-      ) {
-        return { ok: false, cancelled: true, error: 'Sign-in was cancelled.' };
-      }
-      if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-        return {
-          ok: false,
-          error:
-            'Popup was blocked by your browser. Please allow popups for this site and try again.',
-        };
-      }
-      return {
-        ok: false,
-        error: 'Could not complete Google sign-in. Please allow popups and try again.',
-      };
+      return classifyAuthError(err);
     } finally {
       signInInFlightRef.current = false;
+    }
+  };
+
+  const handleSignInRedirect = async (): Promise<void> => {
+    setRedirectAuthError('');
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      const info = classifyAuthError(err);
+      setRedirectAuthError(info.error);
+      setView('login');
     }
   };
 
@@ -318,13 +390,13 @@ function FashionStoreApp() {
   };
 
   const openAccountTab = (tab: 'orders' | 'wishlist' | 'profile') => {
-    if (!user) {
+    setAccountInitialTab(tab);
+    if (tab === 'profile' && !user) {
       setView('login');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    setAccountInitialTab(tab);
-    setView('account');
+    setView(tab === 'orders' ? 'track' : 'account');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -483,32 +555,125 @@ function FashionStoreApp() {
           <LoginView
             isSignedIn={Boolean(user)}
             siteTexts={siteTexts}
+            externalError={redirectAuthError}
             onSignInGoogle={handleSignInGoogle}
+            onSignInRedirect={handleSignInRedirect}
             onBack={() => setView('store')}
-            onGoAccount={() => openAccountTab('orders')}
+            onGoAccount={() => openAccountTab('profile')}
           />
         )}
 
-        {(view === 'account' || view === 'track') && authReady && user && (
-          <AccountView
-            user={user}
-            profile={profile}
-            isAdmin={isAdmin}
-            products={products}
-            wishlistIds={wishlistIds}
-            storeConfig={storeConfig}
-            siteTexts={siteTexts}
-            initialTab={accountInitialTab}
-            needsOnboarding={
-              !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
-            }
-            onSignOut={handleSignOut}
-            onOpenAdmin={() => setView('admin')}
-            onSelectProduct={setSelectedProduct}
-            onToggleWishlist={handleToggleWishlist}
-            onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
-            onProfileSaved={setProfile}
-          />
+        {(view === 'account' || view === 'track') && (
+          !authReady ? (
+            <section className="max-w-4xl mx-auto px-4 py-14 text-center text-sm text-[#5C564E]">
+              Loading your Fashion 612 account...
+            </section>
+          ) : user ? (
+            <AccountView
+              user={user}
+              profile={profile}
+              isAdmin={isAdmin}
+              products={products}
+              wishlistIds={wishlistIds}
+              storeConfig={storeConfig}
+              siteTexts={siteTexts}
+              initialTab={accountInitialTab}
+              ordersRefreshKey={ordersRefreshKey}
+              needsOnboarding={
+                !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
+              }
+              onTabChange={(nextTab) => {
+                setAccountInitialTab(nextTab);
+                setView(nextTab === 'orders' ? 'track' : 'account');
+              }}
+              onSignOut={handleSignOut}
+              onOpenAdmin={() => setView('admin')}
+              onSelectProduct={setSelectedProduct}
+              onToggleWishlist={handleToggleWishlist}
+              onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
+              onProfileSaved={setProfile}
+            />
+          ) : accountInitialTab === 'wishlist' ? (
+            <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+              <div className="flex items-end justify-between gap-4 pb-6 border-b border-[#E6E2DA] mb-6">
+                <div>
+                  <p className="text-xs text-[#5C564E] mb-1">Saved Pieces</p>
+                  <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#111111]">
+                    My Wishlist ({products.filter((p) => wishlistIds.includes(p.id)).length})
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setView('login')}
+                  className="px-4 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                >
+                  Sign In to Sync
+                </button>
+              </div>
+              {products.filter((p) => wishlistIds.includes(p.id)).length === 0 ? (
+                <div className="bg-white border border-[#E6E2DA] p-10 text-center space-y-3">
+                  <Heart className="w-8 h-8 text-[#C9A24B] mx-auto" />
+                  <h2 className="font-display text-2xl text-[#111111]">
+                    No saved pieces yet
+                  </h2>
+                  <p className="text-sm text-[#5C564E]">
+                    Tap the heart icon on any style to save it here.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setView('store')}
+                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                  >
+                    Explore Collection
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
+                  {products
+                    .filter((p) => wishlistIds.includes(p.id))
+                    .map((p) => (
+                      <ProductCard
+                        key={p.id}
+                        product={p}
+                        offerBadgeText={siteTexts.offerBadgeText}
+                        isWishlisted
+                        onSelect={setSelectedProduct}
+                        onToggleWishlist={handleToggleWishlist}
+                        onQuickAdd={(item) => handleAddToBag(item, item.sizes[0] || 'Free Size')}
+                      />
+                    ))}
+                </div>
+              )}
+            </section>
+          ) : (
+            <section className="max-w-xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
+              <div className="bg-white border border-[#E6E2DA] p-7 sm:p-9 text-center space-y-4">
+                <Package className="w-10 h-10 text-[#C9A24B] mx-auto" />
+                <h1 className="font-display text-3xl font-semibold text-[#111111]">
+                  My Orders &amp; Tracking
+                </h1>
+                <p className="text-sm text-[#5C564E] leading-relaxed">
+                  Sign in with your Google account to view all your placed orders, live status updates, and courier tracking details.
+                </p>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setView('login')}
+                    className="w-full sm:w-auto px-6 py-3 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                  >
+                    Sign In to View Orders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setView('store')}
+                    className="w-full sm:w-auto px-6 py-3 border border-[#E6E2DA] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
+                  >
+                    Shop Collection
+                  </button>
+                </div>
+              </div>
+            </section>
+          )
         )}
 
         {view === 'store' && (
@@ -779,7 +944,7 @@ function FashionStoreApp() {
 
         <button
           type="button"
-          onClick={() => (user ? openAccountTab('profile') : setView('login'))}
+          onClick={() => openAccountTab('profile')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
             view === 'login' || (view === 'account' && accountInitialTab === 'profile')
               ? 'text-[#A68232]'
@@ -787,7 +952,7 @@ function FashionStoreApp() {
           }`}
         >
           <UserIcon className="w-5 h-5" />
-          <span>{user ? 'Account' : 'Sign Up'}</span>
+          <span>Profile</span>
         </button>
       </nav>
 
@@ -887,8 +1052,13 @@ function FashionStoreApp() {
         onRemoveItem={handleRemoveItem}
         onClearCart={() => setCart([])}
         onSignInGoogle={handleSignInGoogle}
+        onSignInRedirect={handleSignInRedirect}
         onProfileSaved={setProfile}
-        onOrderPlaced={() => showToast('Order placed! View status in My Orders.')}
+        onOrderPlaced={() => {
+          setOrdersRefreshKey((n) => n + 1);
+          showToast('Order placed! View status in My Orders.');
+        }}
+        onViewOrders={() => openAccountTab('orders')}
       />
     </div>
   );

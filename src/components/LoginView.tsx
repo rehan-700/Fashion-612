@@ -6,7 +6,9 @@ import { BrandLogo } from './BrandLogo';
 interface LoginViewProps {
   isSignedIn: boolean;
   siteTexts: StoreSiteTexts;
-  onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+  externalError?: string;
+  onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
+  onSignInRedirect: () => Promise<void>;
   onBack: () => void;
   onGoAccount: () => void;
 }
@@ -14,26 +16,44 @@ interface LoginViewProps {
 export function LoginView({
   isSignedIn,
   siteTexts,
+  externalError,
   onSignInGoogle,
+  onSignInRedirect,
   onBack,
   onGoAccount,
 }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
 
   const handleLogin = async () => {
     if (loading) return;
     setError('');
+    setErrorCode('');
     setLoading(true);
     try {
       const res = await onSignInGoogle();
-      if (!res.ok && res.error) {
-        setError(res.error);
+      if (!res.ok) {
+        if (res.error) setError(res.error);
+        if (res.code) setErrorCode(res.code);
       }
     } finally {
       setLoading(false);
     }
   };
+
+  const handleRedirect = async () => {
+    if (loading) return;
+    setError('');
+    setLoading(true);
+    try {
+      await onSignInRedirect();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const shownError = error || externalError || '';
 
   return (
     <section className="min-h-[calc(100vh-4rem)] grid grid-cols-1 lg:grid-cols-2">
@@ -72,44 +92,57 @@ export function LoginView({
               onClick={onGoAccount}
               className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
             >
-              Go to My Account
+              Go to My Profile
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleLogin}
-              className="w-full py-3.5 px-4 bg-black text-white text-sm font-semibold flex items-center justify-center gap-3 hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <svg
-                className="w-4 h-4 shrink-0"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleLogin}
+                className="w-full py-3.5 px-4 bg-black text-white text-sm font-semibold flex items-center justify-center gap-3 hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
               >
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.18v2.73h5.26c-.23 1.24-.92 2.29-1.96 2.99v2.48h3.17c1.86-1.71 2.93-4.23 2.93-7.2 0-.68-.06-1.34-.22-2z"
-                />
-                <path
-                  fill="currentColor"
-                  d="M12.17 22c2.65 0 4.87-.88 6.49-2.38l-3.17-2.48c-.88.59-2 .94-3.32.94-2.55 0-4.71-1.72-5.48-4.04H3.42v2.55C5.03 19.79 8.34 22 12.17 22z"
-                />
-                <path
-                  fill="currentColor"
-                  d="M6.69 14.04A5.99 5.99 0 0 1 6.38 12c0-.71.12-1.4.31-2.04V7.41H3.42A9.99 9.99 0 0 0 2.17 12c0 1.61.39 3.14 1.25 4.59l3.27-2.55z"
-                />
-                <path
-                  fill="currentColor"
-                  d="M12.17 5.92c1.44 0 2.73.5 3.75 1.47l2.81-2.81C17.04 2.99 14.82 2 12.17 2 8.34 2 5.03 4.21 3.42 7.41l3.27 2.55c.77-2.32 2.93-4.04 5.48-4.04z"
-                />
-              </svg>
-              <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
-            </button>
+                <svg
+                  className="w-4 h-4 shrink-0"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M21.35 11.1h-9.18v2.73h5.26c-.23 1.24-.92 2.29-1.96 2.99v2.48h3.17c1.86-1.71 2.93-4.23 2.93-7.2 0-.68-.06-1.34-.22-2z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M12.17 22c2.65 0 4.87-.88 6.49-2.38l-3.17-2.48c-.88.59-2 .94-3.32.94-2.55 0-4.71-1.72-5.48-4.04H3.42v2.55C5.03 19.79 8.34 22 12.17 22z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M6.69 14.04A5.99 5.99 0 0 1 6.38 12c0-.71.12-1.4.31-2.04V7.41H3.42A9.99 9.99 0 0 0 2.17 12c0 1.61.39 3.14 1.25 4.59l3.27-2.55z"
+                  />
+                  <path
+                    fill="currentColor"
+                    d="M12.17 5.92c1.44 0 2.73.5 3.75 1.47l2.81-2.81C17.04 2.99 14.82 2 12.17 2 8.34 2 5.03 4.21 3.42 7.41l3.27 2.55c.77-2.32 2.93-4.04 5.48-4.04z"
+                  />
+                </svg>
+                <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
+              </button>
+
+              {errorCode !== 'auth/unauthorized-domain' && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleRedirect}
+                  className="w-full py-2.5 px-4 border border-[#E6E2DA] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  Popup blocked on phone? Use Redirect Sign-In
+                </button>
+              )}
+            </div>
           )}
 
-          {error && (
-            <p className="mt-4 text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
-              {error}
+          {shownError && (
+            <p className="mt-4 text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2.5 leading-relaxed break-words">
+              {shownError}
             </p>
           )}
 
