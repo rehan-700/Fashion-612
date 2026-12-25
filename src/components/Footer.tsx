@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, ExternalLink, Instagram, MessageCircle, Share2, Youtube } from 'lucide-react';
-import { AppView, ProductCategory, StorePublicConfig, StoreSiteTexts } from '../types';
+import { AppView, LegalPageId, ProductCategory, StorePublicConfig, StoreSiteTexts } from '../types';
 import { CATEGORIES, STORE_SHARE_URL } from '../constants';
 import {
   buildWhatsAppDirectUrl,
@@ -15,6 +15,7 @@ interface FooterProps {
   categories?: ProductCategory[];
   onNavigate: (view: AppView) => void;
   onSelectCategory: (cat: ProductCategory | 'All') => void;
+  onOpenLegal?: (page: LegalPageId) => void;
 }
 
 export function Footer({
@@ -23,6 +24,7 @@ export function Footer({
   categories,
   onNavigate,
   onSelectCategory,
+  onOpenLegal,
 }: FooterProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const categoryList = categories && categories.length > 0 ? categories : CATEGORIES;
@@ -257,6 +259,24 @@ export function Footer({
               <li>
                 <button
                   type="button"
+                  onClick={() => onOpenLegal?.('about')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  About Us
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('contact')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Contact Us
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => onNavigate('login')}
                   className="hover:text-white transition-colors cursor-pointer"
                 >
@@ -268,13 +288,57 @@ export function Footer({
 
           <div className="md:col-span-2">
             <h3 className="text-xs font-semibold tracking-wider text-[#DFBE6F] uppercase mb-4">
-              Shipping &amp; Pay
+              Policies &amp; Pay
             </h3>
             <ul className="space-y-2.5 text-sm text-white/70">
-              <li>Pan-India Delivery</li>
-              <li>Cash on Delivery (COD)</li>
-              <li>UPI Pre-paid Accepted</li>
-              <li>7-Day Size Exchange</li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('shipping')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Shipping Policy
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('returns')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Return &amp; Refund
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('cancellation')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Cancellation Policy
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('privacy')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Privacy Policy
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal?.('terms')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Terms &amp; Conditions
+                </button>
+              </li>
+              <li className="text-xs text-[#DFBE6F] pt-1">
+                Cash on Delivery (COD) Available
+              </li>
             </ul>
           </div>
         </div>

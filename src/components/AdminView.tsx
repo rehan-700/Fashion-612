@@ -1,10 +1,13 @@
 import {
+  AlertTriangle,
   ArrowLeft,
+  Boxes,
   Check,
   Database,
   Download,
   Edit3,
   ImagePlus,
+  Lock,
   LogOut,
   MessageCircle,
   Plus,
@@ -12,6 +15,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldCheck,
   Star,
   Tag,
   Trash2,
@@ -33,22 +37,30 @@ import {
 import {
   AdminMember,
   Coupon,
+  InventoryLog,
   Order,
   OrderFinancial,
   OrderStatus,
   PartnerInvite,
   PartnerSettings,
+  PaymentStatus,
   Product,
   ProductCategory,
   ProductCost,
+  ProductVariant,
+  RefundStatus,
+  ReturnStatus,
+  SourcingMethod,
   StoreCategory,
   StorePublicConfig,
   StoreSiteTexts,
+  SupplierFulfilmentStatus,
   UserProfile,
 } from '../types';
 import {
   buildWhatsAppStatusUrl,
   calculatePartnerSplit,
+  formatFriendlyError,
   formatINR,
   generateTrackingCode,
   normalizeCategoryName,
@@ -56,6 +68,16 @@ import {
   slugifyCategoryId,
   slugifyProductId,
 } from '../utils/commerce';
+import {
+  buildDefaultVariants,
+  computeVariantAvailable,
+  getOrderStatusLabel,
+  getProductColors,
+  getResolvedVariants,
+  isLowStock,
+  isRevenueEligibleOrder,
+} from '../utils/inventory';
+import { getRazorpayGatewayStatus } from '../utils/payment';
 import {
   compressProductImage,
   compressProductImages,
@@ -69,6 +91,8 @@ import {
   exportTrackingAndOrdersToExcel,
 } from '../utils/exportExcel';
 import {
+  adjustVariantStockAdmin,
+  approveReturnRestockAdmin,
   createPartnerInvite,
   deleteCategoryAdmin,
   deleteCouponAdmin,
@@ -79,6 +103,7 @@ import {
   fetchAllOrdersAdmin,
   fetchAllProductsAdmin,
   fetchAllUsersAdmin,
+  fetchInventoryLogsAdmin,
   fetchOrderFinancialsAdmin,
   fetchPartnerInvites,
   fetchPartnerSettings,
@@ -93,6 +118,7 @@ import {
   saveSiteTexts,
   saveStorePublicConfig,
   seedStarterCatalogAdmin,
+  toggleProductOOSAdmin,
   updateOrderAdmin,
 } from '../services/store';
 import { BrandLogo } from './BrandLogo';
@@ -112,6 +138,7 @@ interface AdminViewProps {
 type AdminTab =
   | 'overview'
   | 'products'
+  | 'inventory'
   | 'categories'
   | 'orders'
   | 'customers'
@@ -139,10 +166,16 @@ export function AdminView({
   const [products, setProducts] = useState<Product[]>([]);
   const [customCategories, setCustomCategories] = useState<StoreCategory[]>([]);
   const [costs, setCosts] = useState<Record<string, ProductCost>>({});
+  const [inventoryLogs, setInventoryLogs] = useState<InventoryLog[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [financials, setFinancials] = useState<Record<string, OrderFinancial>>({});
   const [customers, setCustomers] = useState<UserProfile[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [productSearch, setProductSearch] = useState('');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [invSearch, setInvSearch] = useState('');
+  const [invStockDrafts, setInvStockDrafts] = useState<Record<string, string>>({});
+  const [invBusyKey, setInvBusyKey] = useState<string | null>(null);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [partners, setPartners] = useState<PartnerSettings>(DEFAULT_PARTNER_SETTINGS);
   const [admins, setAdmins] = useState<AdminMember[]>([]);
@@ -158,6 +191,8 @@ export function AdminView({
   const [catError, setCatError] = useState('');
   const [showInlineAddCat, setShowInlineAddCat] = useState(false);
   const [inlineCatName, setInlineCatName] = useState('');
+  const [inlineCatError, setInlineCatError] = useState('');
+  const [prodSaveError, setProdSaveError] = useState('');
   const catFileInputRef = useRef<HTMLInputElement | null>(null);
   const updateCatFileInputRef = useRef<HTMLInputElement | null>(null);
   const [updatingCatTarget, setUpdatingCatTarget] = useState<{ id: string; name: string } | null>(null);
@@ -169,16 +204,22 @@ export function AdminView({
   const [orderFilter, setOrderFilter] = useState<OrderStatus | 'all'>('all');
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [ordStatus, setOrdStatus] = useState<OrderStatus>('placed');
+  const [ordPaymentStatus, setOrdPaymentStatus] = useState<PaymentStatus>('cod_pending');
+  const [ordReturnStatus, setOrdReturnStatus] = useState<ReturnStatus>('none');
+  const [ordRefundStatus, setOrdRefundStatus] = useState<RefundStatus>('none');
+  const [ordSupplierStatus, setOrdSupplierStatus] = useState<SupplierFulfilmentStatus>('not_applicable');
   const [ordCourier, setOrdCourier] = useState('');
   const [ordTracking, setOrdTracking] = useState('');
   const [ordCost, setOrdCost] = useState('0');
   const [ordNote, setOrdNote] = useState('');
   const [ordError, setOrdError] = useState('');
+  const [restockingOrderId, setRestockingOrderId] = useState<string | null>(null);
 
   // Product editor state
   const [showProdForm, setShowProdForm] = useState(false);
   const [editingProdIsNew, setEditingProdIsNew] = useState(true);
   const [prodId, setProdId] = useState('');
+  const [prodCode, setProdCode] = useState('');
   const [prodSku, setProdSku] = useState('');
   const [prodName, setProdName] = useState('');
   const [prodCategory, setProdCategory] = useState<ProductCategory>('Kurtis');
@@ -186,12 +227,19 @@ export function AdminView({
   const [prodFabric, setProdFabric] = useState('');
   const [prodCare, setProdCare] = useState('Dry clean recommended');
   const [prodColor, setProdColor] = useState('');
+  const [prodColorsText, setProdColorsText] = useState('');
   const [prodPrice, setProdPrice] = useState('1499');
   const [prodMrp, setProdMrp] = useState('2499');
   const [prodCost, setProdCost] = useState('900');
   const [prodNotes, setProdNotes] = useState('');
+  const [prodMeeshoCode, setProdMeeshoCode] = useState('');
+  const [prodSourcingMethod, setProdSourcingMethod] = useState<SourcingMethod>('own');
+  const [prodSupplierNotes, setProdSupplierNotes] = useState('');
   const [prodStock, setProdStock] = useState('10');
   const [prodSizes, setProdSizes] = useState<string[]>(['S', 'M', 'L', 'XL']);
+  const [prodVariants, setProdVariants] = useState<ProductVariant[]>([]);
+  const [prodManualOOS, setProdManualOOS] = useState(false);
+  const [prodArchived, setProdArchived] = useState(false);
   const [prodImages, setProdImages] = useState<string[]>([]);
   const [uploadingImgs, setUploadingImgs] = useState(false);
   const [prodImgError, setProdImgError] = useState('');
@@ -223,6 +271,8 @@ export function AdminView({
   const [cfgAnnounce, setCfgAnnounce] = useState(storeConfig.announcement || '');
   const [cfgShipFee, setCfgShipFee] = useState(String(storeConfig.shippingFee));
   const [cfgFreeMin, setCfgFreeMin] = useState(String(storeConfig.freeShippingThreshold));
+  const [cfgCodEnabled, setCfgCodEnabled] = useState(storeConfig.codEnabled !== false);
+  const razorpayStatus = getRazorpayGatewayStatus(storeConfig);
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteLabel, setInviteLabel] = useState('Partner 2');
@@ -236,7 +286,7 @@ export function AdminView({
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [prods, catList, costMap, ords, finMap, userList, cps, ptSettings, admList, invList] =
+      const [prods, catList, costMap, ords, finMap, userList, cps, ptSettings, admList, invList, logsList] =
         await Promise.all([
           fetchAllProductsAdmin(),
           fetchPublicCategories(),
@@ -248,6 +298,7 @@ export function AdminView({
           fetchPartnerSettings(),
           fetchAdminsList(),
           fetchPartnerInvites(),
+          fetchInventoryLogsAdmin(150),
         ]);
       setProducts(prods);
       setCustomCategories(catList);
@@ -260,6 +311,7 @@ export function AdminView({
       setPartners(ptSettings);
       setAdmins(admList);
       setInvites(invList);
+      setInventoryLogs(logsList);
     } finally {
       setLoading(false);
     }
@@ -301,7 +353,7 @@ export function AdminView({
       const compressed = await compressProductImage(file);
       setNewCatImage(compressed);
     } catch (err) {
-      setCatError(err instanceof Error ? err.message : 'Could not process image.');
+      setCatError(formatFriendlyError(err, 'Could not process image.'));
     } finally {
       setUploadingCatImg(false);
     }
@@ -323,7 +375,7 @@ export function AdminView({
       onCategoriesChanged(updated);
       showNotice(`Updated photo for "${target.name}".`);
     } catch (err) {
-      setCatError(err instanceof Error ? err.message : 'Could not update category photo.');
+      setCatError(formatFriendlyError(err, 'Could not update category photo.'));
     } finally {
       setUploadingCatImg(false);
     }
@@ -334,6 +386,10 @@ export function AdminView({
     const clean = normalizeCategoryName(newCatName);
     if (clean.length < 2) {
       setCatError('Category name must be at least 2 characters.');
+      return;
+    }
+    if (availableCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setCatError(`Category "${clean}" already exists.`);
       return;
     }
     setSavingCat(true);
@@ -347,7 +403,7 @@ export function AdminView({
       setNewCatImage('');
       showNotice(`Category "${clean}" added to storefront.`);
     } catch (err) {
-      setCatError(err instanceof Error ? err.message : 'Could not save category.');
+      setCatError(formatFriendlyError(err, 'Could not save category.'));
     } finally {
       setSavingCat(false);
     }
@@ -356,10 +412,22 @@ export function AdminView({
   const handleQuickAddCategoryInProduct = async () => {
     const clean = normalizeCategoryName(inlineCatName);
     if (clean.length < 2) {
-      showNotice('Enter at least 2 characters for the category name.');
+      setInlineCatError('Enter at least 2 characters for the category name.');
+      return;
+    }
+    const existingMatch = availableCategories.find(
+      (c) => c.toLowerCase() === clean.toLowerCase()
+    );
+    if (existingMatch) {
+      setProdCategory(existingMatch);
+      setInlineCatName('');
+      setInlineCatError('');
+      setShowInlineAddCat(false);
+      showNotice(`Selected existing category "${existingMatch}".`);
       return;
     }
     setSavingCat(true);
+    setInlineCatError('');
     try {
       await saveCategoryAdmin(clean, '', availableCategories.length + 1);
       const updated = await fetchPublicCategories();
@@ -370,7 +438,7 @@ export function AdminView({
       setShowInlineAddCat(false);
       showNotice(`Category "${clean}" added & selected.`);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Could not add category.');
+      setInlineCatError(formatFriendlyError(err, 'Could not add category.'));
     } finally {
       setSavingCat(false);
     }
@@ -385,11 +453,15 @@ export function AdminView({
       return;
     }
     setCatError('');
-    await deleteCategoryAdmin(id);
-    const updated = await fetchPublicCategories();
-    setCustomCategories(updated);
-    onCategoriesChanged(updated);
-    showNotice(`Category "${name}" removed.`);
+    try {
+      await deleteCategoryAdmin(id);
+      const updated = await fetchPublicCategories();
+      setCustomCategories(updated);
+      onCategoriesChanged(updated);
+      showNotice(`Category "${name}" removed.`);
+    } catch (err) {
+      setCatError(formatFriendlyError(err, 'Could not remove category.'));
+    }
   };
 
   useEffect(() => {
@@ -415,14 +487,17 @@ export function AdminView({
     setCfgAnnounce(storeConfig.announcement || '');
     setCfgShipFee(String(storeConfig.shippingFee));
     setCfgFreeMin(String(storeConfig.freeShippingThreshold));
+    setCfgCodEnabled(storeConfig.codEnabled !== false);
   }, [storeConfig]);
 
-  // Derived KPI metrics
-  const activeOrders = orders.filter((o) => o.status !== 'cancelled');
-  const pendingOrders = orders.filter((o) => o.status === 'placed' || o.status === 'confirmed');
-  const totalRevenue = activeOrders.reduce((s, o) => s + o.total, 0);
+  // Derived KPI metrics (strictly exclude cancelled, returned, failed & refunded orders)
+  const revenueOrders = orders.filter((o) => isRevenueEligibleOrder(o));
+  const pendingOrders = orders.filter(
+    (o) => o.status === 'placed' || o.status === 'pending' || o.status === 'confirmed' || o.status === 'processing'
+  );
+  const totalRevenue = revenueOrders.reduce((s, o) => s + o.total, 0);
 
-  const totalProfit = activeOrders.reduce((sum, order) => {
+  const totalProfit = revenueOrders.reduce((sum, order) => {
     const fin = financials[order.id];
     if (fin) return sum + fin.netProfit;
     const estCost = order.items.reduce(
@@ -431,6 +506,23 @@ export function AdminView({
     );
     return sum + (order.total - order.shippingFee - estCost);
   }, 0);
+
+  const allVariantRows = products.flatMap((p) => {
+    const variants = getResolvedVariants(p);
+    return variants.map((v) => ({ product: p, variant: v, available: computeVariantAvailable(v) }));
+  });
+  const lowStockCount = allVariantRows.filter(
+    (r) => !r.product.archived && !r.product.manualOutOfStock && isLowStock(r.available, r.variant.lowStockThreshold ?? 5)
+  ).length;
+  const oosProductsCount = products.filter(
+    (p) => !p.archived && (p.manualOutOfStock || p.stock <= 0)
+  ).length;
+
+  const orderStatusCounts = orders.reduce<Record<string, number>>((acc, o) => {
+    const key = o.status === 'pending' ? 'placed' : o.status;
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, {});
 
   const { partnerOneShare, partnerTwoShare } = calculatePartnerSplit(totalProfit, partners);
 
@@ -458,6 +550,7 @@ export function AdminView({
         : 'partner1';
     setEditingProdIsNew(true);
     setProdId('');
+    setProdCode('');
     setProdSku(`F612-${Math.floor(100 + Math.random() * 900)}`);
     setProdName('');
     setProdCategory('Kurtis');
@@ -465,14 +558,23 @@ export function AdminView({
     setProdFabric('');
     setProdCare('Dry clean recommended');
     setProdColor('');
+    setProdColorsText('');
     setProdPrice('1499');
     setProdMrp('2499');
     setProdCost('900');
     setProdNotes('');
+    setProdMeeshoCode('');
+    setProdSourcingMethod('own');
+    setProdSupplierNotes('');
     setProdStock('10');
     setProdSizes(['S', 'M', 'L', 'XL']);
+    setProdVariants(buildDefaultVariants(['S', 'M', 'L', 'XL'], ['Standard'], 10));
+    setProdManualOOS(false);
+    setProdArchived(false);
     setProdImages([]);
     setProdImgError('');
+    setProdSaveError('');
+    setInlineCatError('');
     setProdOwnerId(defaultOwner);
     setProdBadge('New Arrival');
     setProdFeatured(true);
@@ -488,28 +590,53 @@ export function AdminView({
         : p.imageUrl
         ? [p.imageUrl]
         : [];
+    const colorsList = getProductColors(p);
     setEditingProdIsNew(false);
     setProdId(p.id);
+    setProdCode(p.productCode || '');
     setProdSku(p.sku);
     setProdName(p.name);
     setProdCategory(p.category);
     setProdDesc(p.description);
     setProdFabric(p.fabric || '');
     setProdCare(p.care || 'Dry clean recommended');
-    setProdColor(p.color || '');
+    setProdColor(p.color || colorsList[0] || '');
+    setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
     setProdPrice(String(p.price));
     setProdMrp(String(p.mrp));
     setProdCost(String(c?.costPrice ?? Math.round(p.price * 0.6)));
     setProdNotes(c?.internalNotes || '');
+    setProdMeeshoCode(c?.meeshoProductCode || '');
+    setProdSourcingMethod(c?.sourcingMethod === 'meesho' ? 'meesho' : 'own');
+    setProdSupplierNotes(c?.supplierNotes || '');
     setProdStock(String(p.stock));
     setProdSizes(p.sizes);
+    setProdVariants(getResolvedVariants(p));
+    setProdManualOOS(Boolean(p.manualOutOfStock));
+    setProdArchived(Boolean(p.archived));
     setProdImages(existingGallery.slice(0, MAX_PRODUCT_PHOTOS));
     setProdImgError('');
+    setProdSaveError('');
+    setInlineCatError('');
     setProdOwnerId(p.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1');
     setProdBadge(p.badge || '');
     setProdFeatured(p.featured);
     setProdActive(p.active);
     setShowProdForm(true);
+  };
+
+  const handleRegenerateVariants = () => {
+    const parsedColors = prodColorsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const colors = parsedColors.length > 0 ? parsedColors : prodColor.trim() ? [prodColor.trim()] : ['Standard'];
+    const sizes = prodSizes.length > 0 ? prodSizes : ['Free Size'];
+    const fresh = buildDefaultVariants(sizes, colors, Number(prodStock) || 0).map((nv) => {
+      const existing = prodVariants.find((ev) => ev.variantId === nv.variantId);
+      return existing ? { ...existing, size: nv.size, color: nv.color } : nv;
+    });
+    setProdVariants(fresh);
   };
 
   const handleGalleryFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -547,29 +674,89 @@ export function AdminView({
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setProdImgError('');
+    setProdSaveError('');
+
+    const cleanName = prodName.trim();
+    const cleanSku = prodSku.trim();
+    const cleanDesc = prodDesc.trim();
+    const priceNum = Math.round(Number(prodPrice));
+    const mrpNum = Math.round(Number(prodMrp) || priceNum);
+    const costNum = Math.round(Number(prodCost) || 0);
+    const stockNum = Math.round(Number(prodStock) || 0);
+
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      setProdSaveError('Product name must be between 2 and 120 characters.');
+      return;
+    }
+    if (cleanSku.length < 2 || cleanSku.length > 32) {
+      setProdSaveError('SKU must be between 2 and 32 characters.');
+      return;
+    }
+    if (cleanDesc.length > 0 && cleanDesc.length < 2) {
+      setProdSaveError('Description must be at least 2 characters (or leave it blank to use the default text).');
+      return;
+    }
+    if (!Number.isFinite(priceNum) || priceNum < 1 || priceNum > 500000) {
+      setProdSaveError('Selling Price must be between ₹1 and ₹5,00,000.');
+      return;
+    }
+    if (!Number.isFinite(mrpNum) || mrpNum < priceNum || mrpNum > 1000000) {
+      setProdSaveError('MRP must be at least the Selling Price and no more than ₹10,00,000.');
+      return;
+    }
+    if (!Number.isFinite(costNum) || costNum < 0 || costNum > 500000) {
+      setProdSaveError('Private Cost Price must be between ₹0 and ₹5,00,000.');
+      return;
+    }
+    if (!Number.isFinite(stockNum) || stockNum < 0 || stockNum > 100000) {
+      setProdSaveError('Stock Qty must be between 0 and 1,00,000.');
+      return;
+    }
     if (prodImages.length < 1) {
       setProdImgError('Please upload at least 1 photo from your Gallery or Files (up to 7 photos).');
+      setProdSaveError('Please upload at least 1 product photo before saving.');
       return;
     }
 
     const ownerInfo = getPartnerInfo(prodOwnerId);
-    const id = editingProdIsNew ? slugifyProductId(prodName) : prodId;
+    const id = editingProdIsNew ? slugifyProductId(cleanName) : prodId;
+    const parsedColors = prodColorsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cleanColors = parsedColors.length > 0
+      ? parsedColors
+      : prodColor.trim()
+      ? [prodColor.trim()]
+      : ['Standard'];
+    const cleanSizes = prodSizes.length > 0 ? prodSizes : ['Free Size'];
+    const finalVariants =
+      prodVariants.length > 0
+        ? prodVariants
+        : buildDefaultVariants(cleanSizes, cleanColors, stockNum);
+    const totalAvailable = finalVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
+
     setSavingProd(true);
     try {
-      await saveProductAdmin(
+      const res = await saveProductAdmin(
         {
           id,
-          sku: prodSku,
-          name: prodName,
+          ...(prodCode ? { productCode: prodCode } : {}),
+          sku: cleanSku,
+          name: cleanName,
           category: prodCategory,
-          description: prodDesc || 'Curated Fashion 612 piece crafted for comfort and elegance.',
+          description: cleanDesc || 'Curated Fashion 612 piece crafted for comfort and elegance.',
           fabric: prodFabric,
           care: prodCare,
-          color: prodColor,
-          price: Number(prodPrice) || 1,
-          mrp: Number(prodMrp) || Number(prodPrice) || 1,
-          stock: Number(prodStock) || 0,
-          sizes: prodSizes.length > 0 ? prodSizes : ['Free Size'],
+          color: cleanColors[0] === 'Standard' ? prodColor : cleanColors[0],
+          colors: cleanColors,
+          price: priceNum,
+          mrp: mrpNum,
+          stock: totalAvailable,
+          sizes: cleanSizes,
+          variants: finalVariants,
+          manualOutOfStock: prodManualOOS,
+          archived: prodArchived,
           imageUrl: prodImages[0],
           imageUrls: prodImages.slice(0, MAX_PRODUCT_PHOTOS),
           uploadedByAdminId: prodOwnerId,
@@ -577,22 +764,29 @@ export function AdminView({
           uploadedByPhone: ownerInfo.phone,
           badge: prodBadge,
           featured: prodFeatured,
-          active: prodActive,
+          active: prodActive && !prodArchived,
         },
-        Number(prodCost) || 0,
+        {
+          costPrice: costNum,
+          internalNotes: prodNotes,
+          meeshoProductCode: prodMeeshoCode.trim(),
+          sourcingMethod: prodSourcingMethod,
+          supplierNotes: prodSupplierNotes.trim(),
+        },
         prodNotes,
-        editingProdIsNew
+        editingProdIsNew,
+        user.uid
       );
       setShowProdForm(false);
       await loadAll();
       onCatalogChanged();
       showNotice(
         editingProdIsNew
-          ? `Product added under ${ownerInfo.name}.`
-          : `Product updated (${ownerInfo.name}).`
+          ? `Product added (${res?.productCode || 'assigned'}) under ${ownerInfo.name}.`
+          : `Product updated (${res?.productCode || prodCode || ownerInfo.name}).`
       );
     } catch (err) {
-      setProdImgError(err instanceof Error ? err.message : 'Could not save product. Try fewer/smaller photos.');
+      setProdSaveError(formatFriendlyError(err, 'Could not save product. Please check your inputs and try again.'));
     } finally {
       setSavingProd(false);
     }
@@ -605,6 +799,43 @@ export function AdminView({
     showNotice('Product removed.');
   };
 
+  const handleAdjustVariantStock = async (
+    product: Product,
+    variant: ProductVariant,
+    nextPhysical: number,
+    manualOOS: boolean,
+    note: string
+  ) => {
+    const key = `${product.id}::${variant.variantId}`;
+    setInvBusyKey(key);
+    try {
+      await adjustVariantStockAdmin({
+        product,
+        variantId: variant.variantId,
+        newPhysicalStock: nextPhysical,
+        manualOutOfStock: manualOOS,
+        reason: manualOOS ? 'manual_oos' : nextPhysical > variant.physicalStock ? 'restock' : 'admin_adjust',
+        note,
+        actorUid: user.uid,
+      });
+      await loadAll();
+      onCatalogChanged();
+      showNotice(`Updated stock for ${product.name} (${variant.size}, ${variant.color}).`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not update variant stock.');
+    } finally {
+      setInvBusyKey(null);
+    }
+  };
+
+  const handleToggleProductOOS = async (p: Product) => {
+    const nextOOS = !p.manualOutOfStock;
+    await toggleProductOOSAdmin(p.id, nextOOS, Boolean(p.archived));
+    await loadAll();
+    onCatalogChanged();
+    showNotice(nextOOS ? `${p.name} marked Out of Stock.` : `${p.name} marked back In Stock.`);
+  };
+
   const startEditOrder = (order: Order) => {
     const fin = financials[order.id];
     const estCost = order.items.reduce(
@@ -613,6 +844,12 @@ export function AdminView({
     );
     setEditingOrderId(order.id);
     setOrdStatus(order.status);
+    setOrdPaymentStatus(
+      order.paymentStatus || (order.paymentMethod === 'COD' ? 'cod_pending' : 'pending')
+    );
+    setOrdReturnStatus(order.returnStatus || 'none');
+    setOrdRefundStatus(order.refundStatus || 'none');
+    setOrdSupplierStatus(fin?.supplierFulfilmentStatus || 'not_applicable');
     setOrdCourier(order.courierName || '');
     setOrdTracking(
       order.trackingId ||
@@ -642,23 +879,51 @@ export function AdminView({
       );
       if (duplicate) {
         setOrdError(
-          `Tracking code "${cleanTracking}" is already used by Order ${duplicate.orderNumber}. Click "Generate Unique Code" to avoid duplicates.`
+          `Tracking code "${cleanTracking}" is already used by Order ${duplicate.orderNumber}. Click "Generate" to avoid duplicates.`
         );
         return;
       }
     }
     setOrdError('');
-    await updateOrderAdmin(order.id, {
-      status: ordStatus,
-      courierName: ordCourier,
-      trackingId: cleanTracking,
-    });
+    await updateOrderAdmin(
+      order.id,
+      {
+        status: ordStatus,
+        courierName: ordCourier,
+        trackingId: cleanTracking,
+        paymentStatus: ordPaymentStatus,
+        returnStatus: ordReturnStatus,
+        refundStatus: ordRefundStatus,
+      },
+      user.uid
+    );
     const costVal = Math.max(0, Number(ordCost) || 0);
     const netProfit = order.total - order.shippingFee - costVal;
-    await saveOrderFinancialAdmin(order.id, costVal, netProfit, ordNote);
+    await saveOrderFinancialAdmin(
+      order.id,
+      costVal,
+      netProfit,
+      ordNote,
+      ordSupplierStatus
+    );
     setEditingOrderId(null);
     await loadAll();
+    onCatalogChanged();
     showNotice(`Order ${order.orderNumber} updated.`);
+  };
+
+  const handleApproveReturnRestock = async (order: Order) => {
+    setRestockingOrderId(order.id);
+    try {
+      await approveReturnRestockAdmin(order.id, user.uid);
+      await loadAll();
+      onCatalogChanged();
+      showNotice(`Return inspected & restocked for ${order.orderNumber}.`);
+    } catch (err) {
+      setOrdError(err instanceof Error ? err.message : 'Could not restock return.');
+    } finally {
+      setRestockingOrderId(null);
+    }
   };
 
   const handleSaveCoupon = async (e: React.FormEvent) => {
@@ -705,10 +970,12 @@ export function AdminView({
       announcement: cfgAnnounce.trim(),
       shippingFee: Number(cfgShipFee) || 0,
       freeShippingThreshold: Number(cfgFreeMin) || 0,
+      codEnabled: cfgCodEnabled,
+      onlinePaymentsEnabled: false,
     };
     await saveStorePublicConfig(updated);
     onStoreConfigChanged(updated);
-    showNotice('Store contacts & social settings saved.');
+    showNotice('Store contacts & payment settings saved.');
   };
 
   const handleSavePartnerSettings = async (e: React.FormEvent) => {
@@ -774,14 +1041,37 @@ export function AdminView({
   };
 
   const filteredProducts = products.filter((p) => {
-    if (adminFilter === 'all') return true;
-    return (p.uploadedByAdminId || 'partner1') === adminFilter;
+    if (adminFilter !== 'all' && (p.uploadedByAdminId || 'partner1') !== adminFilter) return false;
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return true;
+    const priv = costs[p.id];
+    return (
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.productCode || '').toLowerCase().includes(q) ||
+      (p.sku || '').toLowerCase().includes(q) ||
+      (p.category || '').toLowerCase().includes(q) ||
+      (priv?.meeshoProductCode || '').toLowerCase().includes(q)
+    );
   });
 
   const filteredOrders = orders.filter((o) => {
-    if (orderFilter !== 'all' && o.status !== orderFilter) return false;
-    if (adminFilter === 'all') return true;
-    return getOrderAdminIds(o).has(adminFilter);
+    if (orderFilter !== 'all' && o.status !== orderFilter) {
+      if (!(orderFilter === 'placed' && o.status === 'pending')) return false;
+    }
+    if (adminFilter !== 'all' && !getOrderAdminIds(o).has(adminFilter)) return false;
+    const q = orderSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (o.orderNumber || '').toLowerCase().includes(q) ||
+      (o.customerName || '').toLowerCase().includes(q) ||
+      (o.phone || '').toLowerCase().includes(q) ||
+      (o.trackingId || '').toLowerCase().includes(q) ||
+      (o.items || []).some(
+        (it) =>
+          (it.productCode || '').toLowerCase().includes(q) ||
+          (it.name || '').toLowerCase().includes(q)
+      )
+    );
   });
 
   const filteredCustomers = customers.filter((c) => {
@@ -888,6 +1178,7 @@ export function AdminView({
             [
               { id: 'overview', label: 'Overview' },
               { id: 'products', label: `Products (${products.length})` },
+              { id: 'inventory', label: `Inventory (${allVariantRows.length})` },
               { id: 'categories', label: `Categories (${availableCategories.length})` },
               { id: 'orders', label: `Orders (${orders.length})` },
               { id: 'customers', label: `Customers (${customers.length})` },
@@ -993,9 +1284,9 @@ export function AdminView({
                 </div>
 
                 {/* KPI Grid */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 tabular-nums">
                   <div className="bg-white border border-[#E6E2DA] p-5">
-                    <p className="text-xs text-[#5C564E] mb-1">Total Sales</p>
+                    <p className="text-xs text-[#5C564E] mb-1">Total Sales (Excl. Cancelled/Returned)</p>
                     <p className="text-2xl font-semibold text-[#111111]">
                       {formatINR(totalRevenue)}
                     </p>
@@ -1013,10 +1304,49 @@ export function AdminView({
                     </p>
                   </div>
                   <div className="bg-white border border-[#E6E2DA] p-5">
-                    <p className="text-xs text-[#5C564E] mb-1">Active Catalog</p>
-                    <p className="text-2xl font-semibold text-[#111111]">
-                      {products.filter((p) => p.active).length}
+                    <p className="text-xs text-[#5C564E] mb-1">Low Stock Variants</p>
+                    <p className="text-2xl font-semibold text-[#A68232]">
+                      {lowStockCount}
                     </p>
+                  </div>
+                  <div className="bg-white border border-[#E6E2DA] p-5">
+                    <p className="text-xs text-[#5C564E] mb-1">Out of Stock Products</p>
+                    <p className={`text-2xl font-semibold ${oosProductsCount > 0 ? 'text-[#9E2A2B]' : 'text-[#111111]'}`}>
+                      {oosProductsCount}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-[#E6E2DA] p-5">
+                    <p className="text-xs text-[#5C564E] mb-1">Customers / Active Styles</p>
+                    <p className="text-2xl font-semibold text-[#111111]">
+                      {customers.length} <span className="text-sm font-normal text-[#5C564E]">/ {products.filter((p) => p.active && !p.archived).length}</span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Order Status Breakdown */}
+                <div className="bg-white border border-[#E6E2DA] p-5">
+                  <h2 className="font-display text-xl text-[#111111] mb-3">
+                    Orders by Status
+                  </h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs tabular-nums">
+                    {(
+                      ['placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'] as const
+                    ).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          setOrderFilter(st);
+                          setTab('orders');
+                        }}
+                        className="bg-[#FAF9F6] border border-[#E6E2DA] p-3 text-left hover:border-[#C9A24B] transition-colors cursor-pointer"
+                      >
+                        <div className="text-[#5C564E]">{getOrderStatusLabel(st)}</div>
+                        <div className="text-lg font-semibold text-[#111111] mt-0.5">
+                          {orderStatusCounts[st] || 0}
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1145,7 +1475,19 @@ export function AdminView({
                   </div>
                 </div>
 
-                {renderAdminCategoryFilter()}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {renderAdminCategoryFilter()}
+                  <div className="flex items-center gap-2 bg-white border border-[#E6E2DA] px-3 py-2 flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-[#5C564E] shrink-0" />
+                    <input
+                      type="search"
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Search by name, F612 code, SKU, or private Meesho code..."
+                      className="flex-1 text-xs bg-transparent focus:outline-none text-[#111111]"
+                    />
+                  </div>
+                </div>
 
                 {showProdForm && (
                   <form
@@ -1165,11 +1507,22 @@ export function AdminView({
                       </button>
                     </div>
 
+                    <div className="bg-[#FAF9F6] border border-[#E6E2DA] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-[#5C564E]">
+                        Permanent Fashion 612 Product Code (Public &amp; Immutable)
+                      </span>
+                      <span className="font-mono font-semibold text-[#111111]">
+                        {prodCode || 'Auto-assigned sequentially on save (e.g. F612-000006)'}
+                      </span>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div className="sm:col-span-2">
                         <label className="block text-xs font-medium mb-1">Product Name</label>
                         <input
                           required
+                          minLength={2}
+                          maxLength={120}
                           value={prodName}
                           onChange={(e) => setProdName(e.target.value)}
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
@@ -1179,6 +1532,8 @@ export function AdminView({
                         <label className="block text-xs font-medium mb-1">SKU</label>
                         <input
                           required
+                          minLength={2}
+                          maxLength={32}
                           value={prodSku}
                           onChange={(e) => setProdSku(e.target.value)}
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#111111]"
@@ -1187,13 +1542,16 @@ export function AdminView({
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 tabular-nums">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
+                      <div className="col-span-2 sm:col-span-1">
+                        <div className="flex items-center justify-between gap-2 mb-1">
                           <label className="block text-xs font-medium">Category</label>
                           <button
                             type="button"
-                            onClick={() => setShowInlineAddCat((v) => !v)}
-                            className="text-[11px] font-semibold text-[#A68232] hover:underline cursor-pointer"
+                            onClick={() => {
+                              setShowInlineAddCat((v) => !v);
+                              setInlineCatError('');
+                            }}
+                            className="text-[11px] font-semibold text-[#A68232] hover:underline cursor-pointer whitespace-nowrap"
                           >
                             {showInlineAddCat ? 'Close' : '+ Add Category'}
                           </button>
@@ -1208,22 +1566,29 @@ export function AdminView({
                           ))}
                         </select>
                         {showInlineAddCat && (
-                          <div className="mt-2 flex gap-1.5">
-                            <input
-                              value={inlineCatName}
-                              onChange={(e) => setInlineCatName(e.target.value)}
-                              placeholder="e.g., Dupattas"
-                              maxLength={40}
-                              className="flex-1 min-w-0 border border-[#C9A24B] px-2.5 py-1.5 text-xs focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              disabled={savingCat}
-                              onClick={handleQuickAddCategoryInProduct}
-                              className="px-2.5 py-1.5 bg-black text-white text-[11px] font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer shrink-0 disabled:opacity-60"
-                            >
-                              Add
-                            </button>
+                          <div className="mt-2 space-y-1.5">
+                            <div className="flex gap-1.5">
+                              <input
+                                value={inlineCatName}
+                                onChange={(e) => setInlineCatName(e.target.value)}
+                                placeholder="e.g., Dupattas"
+                                maxLength={40}
+                                className="flex-1 min-w-0 border border-[#C9A24B] px-2.5 py-1.5 text-xs focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingCat}
+                                onClick={handleQuickAddCategoryInProduct}
+                                className="px-2.5 py-1.5 bg-black text-white text-[11px] font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer shrink-0 disabled:opacity-60"
+                              >
+                                {savingCat ? '...' : 'Add'}
+                              </button>
+                            </div>
+                            {inlineCatError && (
+                              <p className="text-[11px] text-[#9E2A2B] bg-[#9E2A2B]/10 px-2 py-1 break-words">
+                                {inlineCatError}
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1232,28 +1597,33 @@ export function AdminView({
                         <input
                           type="number"
                           min={1}
+                          max={500000}
                           required
                           value={prodPrice}
                           onChange={(e) => setProdPrice(e.target.value)}
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
+                        <p className="text-[10px] text-[#5C564E] mt-0.5">Max ₹5,00,000</p>
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1">MRP (₹)</label>
                         <input
                           type="number"
                           min={1}
+                          max={1000000}
                           required
                           value={prodMrp}
                           onChange={(e) => setProdMrp(e.target.value)}
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
+                        <p className="text-[10px] text-[#5C564E] mt-0.5">Max ₹10,00,000</p>
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1">Stock Qty</label>
                         <input
                           type="number"
                           min={0}
+                          max={100000}
                           required
                           value={prodStock}
                           onChange={(e) => setProdStock(e.target.value)}
@@ -1262,38 +1632,78 @@ export function AdminView({
                       </div>
                     </div>
 
-                    {/* Private Partner Cost & Margin */}
-                    <div className="bg-[#F3F1EC] p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 tabular-nums">
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">
-                          Private Cost Price (₹)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={prodCost}
-                          onChange={(e) => setProdCost(e.target.value)}
-                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
-                        />
+                    {/* Private Partner Cost, Margin & Meesho Supplier Reference */}
+                    <div className="bg-[#F3F1EC] border border-[#DCD6CC] p-4 space-y-3 tabular-nums">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111111]">
+                        <Lock className="w-3.5 h-3.5 text-[#A68232]" />
+                        <span>Private Admin-Only Sourcing &amp; Cost Details (NEVER visible to customers)</span>
                       </div>
-                      <div className="flex flex-col justify-end">
-                        <span className="text-xs text-[#5C564E]">Profit per unit</span>
-                        <span
-                          className={`text-lg font-semibold ${
-                            previewMargin >= 0 ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
-                          }`}
-                        >
-                          {formatINR(previewMargin)}
-                        </span>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium mb-1">Internal Note (Private)</label>
-                        <input
-                          value={prodNotes}
-                          onChange={(e) => setProdNotes(e.target.value)}
-                          placeholder="Batch / dispatch notes"
-                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
-                        />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">
+                            Private Cost Price (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={500000}
+                            value={prodCost}
+                            onChange={(e) => setProdCost(e.target.value)}
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        <div className="flex flex-col justify-end">
+                          <span className="text-xs text-[#5C564E]">Profit per unit</span>
+                          <span
+                            className={`text-lg font-semibold ${
+                              previewMargin >= 0 ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
+                            }`}
+                          >
+                            {formatINR(previewMargin)}
+                          </span>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">
+                            Sourcing Method
+                          </label>
+                          <select
+                            value={prodSourcingMethod}
+                            onChange={(e) => setProdSourcingMethod(e.target.value as SourcingMethod)}
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                          >
+                            <option value="own">Own Inventory</option>
+                            <option value="meesho">Meesho-Sourced</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">
+                            Private Meesho Product Code
+                          </label>
+                          <input
+                            value={prodMeeshoCode}
+                            onChange={(e) => setProdMeeshoCode(e.target.value)}
+                            placeholder="e.g., s-123456789 (Private)"
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium mb-1">Supplier Notes (Private)</label>
+                          <input
+                            value={prodSupplierNotes}
+                            onChange={(e) => setProdSupplierNotes(e.target.value)}
+                            placeholder="Catalog / supplier note"
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium mb-1">Internal Note (Private)</label>
+                          <input
+                            value={prodNotes}
+                            onChange={(e) => setProdNotes(e.target.value)}
+                            placeholder="Batch / dispatch notes"
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
                       </div>
                     </div>
 
@@ -1307,10 +1717,16 @@ export function AdminView({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium mb-1">Color</label>
+                        <label className="block text-xs font-medium mb-1">
+                          Colours (comma-separated)
+                        </label>
                         <input
-                          value={prodColor}
-                          onChange={(e) => setProdColor(e.target.value)}
+                          value={prodColorsText}
+                          onChange={(e) => {
+                            setProdColorsText(e.target.value);
+                            setProdColor(e.target.value.split(',')[0]?.trim() || '');
+                          }}
+                          placeholder="e.g., Emerald Green, Gold"
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
                       </div>
@@ -1319,7 +1735,7 @@ export function AdminView({
                         <input
                           value={prodBadge}
                           onChange={(e) => setProdBadge(e.target.value)}
-                          placeholder="e.g., Bestseller"
+                          placeholder="e.g., Bestseller, New Arrival"
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
                       </div>
@@ -1410,7 +1826,7 @@ export function AdminView({
                       </div>
 
                       {prodImgError && (
-                        <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                        <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 break-words overflow-hidden">
                           {prodImgError}
                         </p>
                       )}
@@ -1471,8 +1887,17 @@ export function AdminView({
                       )}
                     </div>
 
-                    <div>
-                      <span className="block text-xs font-medium mb-1.5">Available Sizes</span>
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="block text-xs font-medium">Available Sizes</span>
+                        <button
+                          type="button"
+                          onClick={handleRegenerateVariants}
+                          className="text-[11px] font-semibold text-[#A68232] hover:underline cursor-pointer"
+                        >
+                          Sync Variant Stock Matrix ({prodVariants.length})
+                        </button>
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         {ALL_SIZES.map((sz) => (
                           <button
@@ -1489,9 +1914,69 @@ export function AdminView({
                           </button>
                         ))}
                       </div>
+
+                      {prodVariants.length > 0 && (
+                        <div className="border border-[#E6E2DA] overflow-x-auto">
+                          <table className="w-full text-left text-xs tabular-nums">
+                            <thead className="bg-[#FAF9F6] border-b border-[#E6E2DA] text-[#5C564E]">
+                              <tr>
+                                <th className="py-2 px-3 font-medium">Size</th>
+                                <th className="py-2 px-3 font-medium">Colour</th>
+                                <th className="py-2 px-3 font-medium">Physical</th>
+                                <th className="py-2 px-3 font-medium">Reserved</th>
+                                <th className="py-2 px-3 font-medium">Available</th>
+                                <th className="py-2 px-3 font-medium">Manual OOS</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E6E2DA]">
+                              {prodVariants.map((v, idx) => (
+                                <tr key={v.variantId}>
+                                  <td className="py-1.5 px-3 font-medium">{v.size}</td>
+                                  <td className="py-1.5 px-3">{v.color}</td>
+                                  <td className="py-1.5 px-3">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={v.physicalStock}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, Number(e.target.value) || 0);
+                                        setProdVariants((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx ? { ...row, physicalStock: val } : row
+                                          )
+                                        );
+                                      }}
+                                      className="w-16 border border-[#E6E2DA] px-2 py-1 text-xs"
+                                    />
+                                  </td>
+                                  <td className="py-1.5 px-3 text-[#5C564E]">{v.reservedStock}</td>
+                                  <td className="py-1.5 px-3 font-semibold text-[#111111]">
+                                    {computeVariantAvailable(v)}
+                                  </td>
+                                  <td className="py-1.5 px-3">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(v.manualOutOfStock)}
+                                      onChange={(e) =>
+                                        setProdVariants((prev) =>
+                                          prev.map((row, i) =>
+                                            i === idx
+                                              ? { ...row, manualOutOfStock: e.target.checked }
+                                              : row
+                                          )
+                                        )
+                                      }
+                                    />
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-6 text-xs">
+                    <div className="flex flex-wrap items-center gap-5 text-xs">
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
@@ -1508,7 +1993,32 @@ export function AdminView({
                         />
                         <span>Featured</span>
                       </label>
+                      <label className="flex items-center gap-2 cursor-pointer text-[#9E2A2B]">
+                        <input
+                          type="checkbox"
+                          checked={prodManualOOS}
+                          onChange={(e) => setProdManualOOS(e.target.checked)}
+                        />
+                        <span>Manual Out of Stock</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer text-[#5C564E]">
+                        <input
+                          type="checkbox"
+                          checked={prodArchived}
+                          onChange={(e) => setProdArchived(e.target.checked)}
+                        />
+                        <span>Archive (Keep code permanent)</span>
+                      </label>
                     </div>
+
+                    {prodSaveError && (
+                      <div
+                        role="alert"
+                        className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 border border-[#9E2A2B]/25 px-3 py-2.5 break-words overflow-hidden"
+                      >
+                        {prodSaveError}
+                      </div>
+                    )}
 
                     <div className="pt-2 flex gap-2">
                       <button
@@ -1579,23 +2089,62 @@ export function AdminView({
                                   <div>
                                     <div className="font-medium text-[#111111]">{p.name}</div>
                                     <div className="text-[11px] text-[#5C564E]">
-                                      {p.category} · {p.sku}
+                                      <span className="font-mono font-semibold text-[#111111]">
+                                        {p.productCode || p.sku}
+                                      </span>{' '}
+                                      · {p.category}
                                     </div>
+                                    {costs[p.id]?.meeshoProductCode && (
+                                      <div className="text-[10px] font-mono text-[#A68232] mt-0.5">
+                                        Meesho (Private): {costs[p.id].meeshoProductCode}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
                               </td>
                               <td className="py-3 px-3 whitespace-nowrap">
                                 <span className="font-medium text-[#111111]">{ownerName}</span>
-                                {p.uploadedByPhone && (
-                                  <div className="text-[10px] text-[#5C564E]">{p.uploadedByPhone}</div>
-                                )}
+                                <div className="text-[10px] text-[#5C564E]">
+                                  {costs[p.id]?.sourcingMethod === 'meesho' ? 'Meesho-Sourced' : 'Own Stock'}
+                                </div>
                               </td>
                               <td className="py-3 px-3">{photoCount}</td>
                               <td className="py-3 px-3 font-medium">{formatINR(p.price)}</td>
                               <td className="py-3 px-3 text-[#5C564E]">{formatINR(c)}</td>
                               <td className="py-3 px-3 font-semibold text-[#2D6A4F]">{formatINR(m)}</td>
-                              <td className="py-3 px-3">{p.stock}</td>
-                              <td className="py-3 px-3">{p.active ? 'Live' : 'Hidden'}</td>
+                              <td className="py-3 px-3">
+                                <span className={p.stock <= 0 || p.manualOutOfStock ? 'text-[#9E2A2B] font-semibold' : ''}>
+                                  {p.stock}
+                                </span>
+                                {(p.reservedStockTotal ?? 0) > 0 && (
+                                  <div className="text-[10px] text-[#5C564E]">
+                                    Res: {p.reservedStockTotal}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleProductOOS(p)}
+                                  className={`text-[11px] font-medium underline cursor-pointer ${
+                                    p.archived
+                                      ? 'text-[#5C564E]'
+                                      : p.manualOutOfStock || p.stock <= 0
+                                      ? 'text-[#9E2A2B]'
+                                      : p.active
+                                      ? 'text-[#2D6A4F]'
+                                      : 'text-[#5C564E]'
+                                  }`}
+                                >
+                                  {p.archived
+                                    ? 'Archived'
+                                    : p.manualOutOfStock
+                                    ? 'Manual OOS'
+                                    : p.active
+                                    ? 'Live'
+                                    : 'Hidden'}
+                                </button>
+                              </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
                                 <button
                                   type="button"
@@ -1620,6 +2169,239 @@ export function AdminView({
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+
+            {/* INVENTORY MANAGEMENT & TRANSACTION LOG */}
+            {tab === 'inventory' && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E6E2DA]">
+                  <div>
+                    <h1 className="font-display text-3xl font-semibold text-[#111111] flex items-center gap-2">
+                      <Boxes className="w-7 h-7 text-[#A68232]" />
+                      <span>Inventory Management</span>
+                    </h1>
+                    <p className="text-xs text-[#5C564E] mt-1">
+                      Manage physical, reserved, and available stock per variant. Meesho codes stay private to admins only.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 bg-white border border-[#E6E2DA] px-3 py-2 w-full sm:w-80">
+                    <Search className="w-4 h-4 text-[#5C564E] shrink-0" />
+                    <input
+                      type="search"
+                      value={invSearch}
+                      onChange={(e) => setInvSearch(e.target.value)}
+                      placeholder="Search F612 code, name, or Meesho code..."
+                      className="flex-1 text-xs bg-transparent focus:outline-none text-[#111111]"
+                    />
+                  </div>
+                </div>
+
+                {/* Inventory Summary Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+                  <div className="bg-white border border-[#E6E2DA] p-4">
+                    <div className="text-[#5C564E]">Total Variants</div>
+                    <div className="text-2xl font-semibold text-[#111111] mt-0.5">{allVariantRows.length}</div>
+                  </div>
+                  <div className="bg-white border border-[#E6E2DA] p-4">
+                    <div className="text-[#5C564E]">Available Units</div>
+                    <div className="text-2xl font-semibold text-[#2D6A4F] mt-0.5">
+                      {allVariantRows.reduce((s, r) => s + r.available, 0)}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-[#E6E2DA] p-4">
+                    <div className="text-[#5C564E]">Low Stock Alerts</div>
+                    <div className="text-2xl font-semibold text-[#A68232] mt-0.5">{lowStockCount}</div>
+                  </div>
+                  <div className="bg-white border border-[#E6E2DA] p-4">
+                    <div className="text-[#5C564E]">Reserved by Orders</div>
+                    <div className="text-2xl font-semibold text-[#111111] mt-0.5">
+                      {allVariantRows.reduce((s, r) => s + r.variant.reservedStock, 0)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Variant Inventory Table */}
+                <div className="bg-white border border-[#E6E2DA] overflow-x-auto">
+                  <table className="w-full text-left text-xs tabular-nums">
+                    <thead className="border-b border-[#E6E2DA] bg-[#F3F1EC] text-[#5C564E]">
+                      <tr>
+                        <th className="py-3 px-4 font-medium">Product / F612 Code</th>
+                        <th className="py-3 px-3 font-medium">Meesho (Private)</th>
+                        <th className="py-3 px-3 font-medium">Variant</th>
+                        <th className="py-3 px-3 font-medium">Physical</th>
+                        <th className="py-3 px-3 font-medium">Reserved</th>
+                        <th className="py-3 px-3 font-medium">Available</th>
+                        <th className="py-3 px-3 font-medium">Status</th>
+                        <th className="py-3 px-4 text-right font-medium">Quick Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6E2DA]">
+                      {allVariantRows
+                        .filter(({ product: p, variant: v }) => {
+                          const q = invSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            p.name.toLowerCase().includes(q) ||
+                            (p.productCode || '').toLowerCase().includes(q) ||
+                            (costs[p.id]?.meeshoProductCode || '').toLowerCase().includes(q) ||
+                            v.size.toLowerCase().includes(q) ||
+                            v.color.toLowerCase().includes(q)
+                          );
+                        })
+                        .map(({ product: p, variant: v, available }) => {
+                          const key = `${p.id}::${v.variantId}`;
+                          const draftVal = invStockDrafts[key] ?? String(v.physicalStock);
+                          const low = isLowStock(available, v.lowStockThreshold ?? 5);
+                          const busy = invBusyKey === key;
+                          const priv = costs[p.id];
+                          return (
+                            <tr key={key}>
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5 min-w-[180px]">
+                                  <img
+                                    src={p.imageUrl}
+                                    alt={p.name}
+                                    className="w-8 h-10 object-cover object-top bg-[#F3F1EC] shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-[#111111] truncate max-w-[180px]">{p.name}</div>
+                                    <div className="text-[11px] font-mono text-[#5C564E]">{p.productCode || p.sku}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 font-mono text-[11px]">
+                                {priv?.meeshoProductCode ? (
+                                  <span className="text-[#A68232]">{priv.meeshoProductCode}</span>
+                                ) : (
+                                  <span className="text-[#5C564E]">—</span>
+                                )}
+                                <div className="text-[10px] font-sans text-[#5C564E]">
+                                  {priv?.sourcingMethod === 'meesho' ? 'Meesho' : 'Own'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span className="font-medium">{v.size}</span>
+                                <span className="text-[#5C564E]"> · {v.color}</span>
+                              </td>
+                              <td className="py-3 px-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={draftVal}
+                                  onChange={(e) =>
+                                    setInvStockDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                                  }
+                                  className="w-16 border border-[#E6E2DA] px-2 py-1 text-xs"
+                                />
+                              </td>
+                              <td className="py-3 px-3 text-[#5C564E]">{v.reservedStock}</td>
+                              <td className="py-3 px-3 font-semibold">{available}</td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                {v.manualOutOfStock || p.manualOutOfStock ? (
+                                  <span className="text-[#9E2A2B] font-semibold">Manual OOS</span>
+                                ) : available <= 0 ? (
+                                  <span className="text-[#9E2A2B] font-semibold">Out of Stock</span>
+                                ) : low ? (
+                                  <span className="inline-flex items-center gap-1 text-[#A68232] font-semibold">
+                                    <AlertTriangle className="w-3 h-3" /> Low
+                                  </span>
+                                ) : (
+                                  <span className="text-[#2D6A4F] font-medium">In Stock</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    handleAdjustVariantStock(
+                                      p,
+                                      v,
+                                      Math.max(0, Number(draftVal) || 0),
+                                      Boolean(v.manualOutOfStock),
+                                      'Admin stock adjustment'
+                                    )
+                                  }
+                                  className="px-2.5 py-1 bg-black text-white text-[11px] font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    handleAdjustVariantStock(
+                                      p,
+                                      v,
+                                      v.physicalStock,
+                                      !v.manualOutOfStock,
+                                      v.manualOutOfStock ? 'Re-enabled variant' : 'Manually marked out of stock'
+                                    )
+                                  }
+                                  className="px-2.5 py-1 border border-[#E6E2DA] text-[11px] font-medium hover:border-[#111111] cursor-pointer disabled:opacity-50"
+                                >
+                                  {v.manualOutOfStock ? 'Restock' : 'Mark OOS'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Inventory Transaction History */}
+                <div className="bg-white border border-[#E6E2DA] p-5 space-y-3">
+                  <h2 className="font-display text-2xl text-[#111111]">
+                    Inventory Transaction History
+                  </h2>
+                  {inventoryLogs.length === 0 ? (
+                    <p className="text-xs text-[#5C564E]">
+                      No stock movement logs yet. Future orders, cancellations, restocks, and manual adjustments appear here automatically.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs tabular-nums">
+                        <thead className="border-b border-[#E6E2DA] text-[#5C564E]">
+                          <tr>
+                            <th className="py-2 pr-3 font-medium">Date</th>
+                            <th className="py-2 pr-3 font-medium">Product</th>
+                            <th className="py-2 pr-3 font-medium">Variant</th>
+                            <th className="py-2 pr-3 font-medium">Reason</th>
+                            <th className="py-2 pr-3 font-medium">Delta</th>
+                            <th className="py-2 pr-3 font-medium">Physical</th>
+                            <th className="py-2 font-medium">Note</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E6E2DA]/70">
+                          {inventoryLogs.slice(0, 60).map((log) => (
+                            <tr key={log.id}>
+                              <td className="py-2 pr-3 whitespace-nowrap text-[#5C564E]">
+                                {formatOrderDate(log.createdAt)}
+                              </td>
+                              <td className="py-2 pr-3">
+                                <span className="font-mono text-[11px] font-semibold mr-1.5">{log.productCode}</span>
+                                <span>{log.productName}</span>
+                              </td>
+                              <td className="py-2 pr-3 whitespace-nowrap">
+                                {log.size} · {log.color}
+                              </td>
+                              <td className="py-2 pr-3 capitalize">{log.reason.replace(/_/g, ' ')}</td>
+                              <td className={`py-2 pr-3 font-semibold ${log.delta >= 0 ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'}`}>
+                                {log.delta >= 0 ? `+${log.delta}` : log.delta}
+                              </td>
+                              <td className="py-2 pr-3 text-[#5C564E]">
+                                {log.prevPhysical} → {log.newPhysical}
+                              </td>
+                              <td className="py-2 text-[#5C564E]">{log.note || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1715,7 +2497,10 @@ export function AdminView({
                   )}
 
                   {catError && (
-                    <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                    <p
+                      role="alert"
+                      className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 border border-[#9E2A2B]/25 px-3 py-2 break-words overflow-hidden"
+                    >
                       {catError}
                     </p>
                   )}
@@ -1857,23 +2642,35 @@ export function AdminView({
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  {renderAdminCategoryFilter()}
-                  <div className="flex flex-wrap gap-1 bg-[#F3F1EC] p-1">
-                    {(['all', 'placed', 'confirmed', 'shipped', 'delivered', 'cancelled'] as const).map(
-                      (st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => setOrderFilter(st)}
-                          className={`px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
-                            orderFilter === st ? 'bg-white text-[#111111] shadow-sm' : 'text-[#5C564E]'
-                          }`}
-                        >
-                          {st}
-                        </button>
-                      )
-                    )}
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    {renderAdminCategoryFilter()}
+                    <div className="flex items-center gap-2 bg-white border border-[#E6E2DA] px-3 py-2 flex-1 max-w-md">
+                      <Search className="w-4 h-4 text-[#5C564E] shrink-0" />
+                      <input
+                        type="search"
+                        value={orderSearch}
+                        onChange={(e) => setOrderSearch(e.target.value)}
+                        placeholder="Search Order ID, customer, phone, tracking, or F612 code..."
+                        className="flex-1 text-xs bg-transparent focus:outline-none text-[#111111]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1 bg-[#F3F1EC] p-1 w-fit">
+                    {(
+                      ['all', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'] as const
+                    ).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setOrderFilter(st)}
+                        className={`px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
+                          orderFilter === st ? 'bg-white text-[#111111] shadow-sm' : 'text-[#5C564E]'
+                        }`}
+                      >
+                        {st === 'all' ? 'All' : getOrderStatusLabel(st)}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1970,17 +2767,59 @@ export function AdminView({
                             <div className="mt-4 pt-4 border-t border-[#E6E2DA] bg-[#F3F1EC] p-4 space-y-3 text-xs">
                               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                                 <div>
-                                  <label className="block font-medium mb-1">Status</label>
+                                  <label className="block font-medium mb-1">Order Status</label>
                                   <select
                                     value={ordStatus}
                                     onChange={(e) => setOrdStatus(e.target.value as OrderStatus)}
                                     className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
                                   >
-                                    <option value="placed">Placed</option>
+                                    <option value="placed">Pending / Placed</option>
                                     <option value="confirmed">Confirmed</option>
-                                    <option value="shipped">Shipped</option>
+                                    <option value="processing">Processing</option>
+                                    <option value="shipped">Shipped (Deducts Stock)</option>
                                     <option value="delivered">Delivered</option>
-                                    <option value="cancelled">Cancelled</option>
+                                    <option value="cancelled">Cancelled (Releases Reserve)</option>
+                                    <option value="returned">Returned (Manual Restock Only)</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-medium mb-1">Payment Status</label>
+                                  <select
+                                    value={ordPaymentStatus}
+                                    onChange={(e) => setOrdPaymentStatus(e.target.value as PaymentStatus)}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  >
+                                    <option value="cod_pending">COD Pending</option>
+                                    <option value="pending">Pending</option>
+                                    <option value="paid">Paid</option>
+                                    <option value="failed">Failed</option>
+                                    <option value="refunded">Refunded</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-medium mb-1">Return Status</label>
+                                  <select
+                                    value={ordReturnStatus}
+                                    onChange={(e) => setOrdReturnStatus(e.target.value as ReturnStatus)}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  >
+                                    <option value="none">None</option>
+                                    <option value="requested">Requested</option>
+                                    <option value="approved">Approved</option>
+                                    <option value="rejected">Rejected</option>
+                                    <option value="restocked">Restocked</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block font-medium mb-1">Refund Status</label>
+                                  <select
+                                    value={ordRefundStatus}
+                                    onChange={(e) => setOrdRefundStatus(e.target.value as RefundStatus)}
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  >
+                                    <option value="none">None</option>
+                                    <option value="pending">Pending</option>
+                                    <option value="processed">Processed</option>
                                   </select>
                                 </div>
                                 <div>
@@ -2023,12 +2862,31 @@ export function AdminView({
                                     className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
                                   />
                                 </div>
+                                <div>
+                                  <label className="block font-medium mb-1">
+                                    Supplier Status (Private)
+                                  </label>
+                                  <select
+                                    value={ordSupplierStatus}
+                                    onChange={(e) =>
+                                      setOrdSupplierStatus(e.target.value as SupplierFulfilmentStatus)
+                                    }
+                                    className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
+                                  >
+                                    <option value="not_applicable">Own Stock / N/A</option>
+                                    <option value="pending_order">Pending Supplier Order</option>
+                                    <option value="ordered_from_supplier">Ordered on Meesho</option>
+                                    <option value="packed">Packed</option>
+                                    <option value="dispatched">Dispatched</option>
+                                    <option value="delivered">Delivered</option>
+                                  </select>
+                                </div>
                                 <div className="sm:col-span-3">
                                   <label className="block font-medium mb-1">Internal Partner Note</label>
                                   <input
                                     value={ordNote}
                                     onChange={(e) => setOrdNote(e.target.value)}
-                                    placeholder="Private dispatch note"
+                                    placeholder="Private dispatch / Meesho reference note"
                                     className="w-full bg-white border border-[#E6E2DA] px-2.5 py-2"
                                   />
                                 </div>
@@ -2042,6 +2900,27 @@ export function AdminView({
                                   </button>
                                 </div>
                               </div>
+
+                              {(order.returnStatus === 'requested' || order.status === 'returned') &&
+                                order.returnStatus !== 'restocked' && (
+                                  <div className="pt-2 border-t border-[#DCD6CC] flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] text-[#3B3630]">
+                                      {order.returnReason ? `Customer reason: "${order.returnReason}" · ` : ''}
+                                      Returned stock is NEVER auto-restocked. Inspect item quality first.
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={restockingOrderId === order.id}
+                                      onClick={() => handleApproveReturnRestock(order)}
+                                      className="px-3 py-1.5 bg-[#2D6A4F] text-white text-[11px] font-semibold hover:bg-[#23543E] cursor-pointer disabled:opacity-60"
+                                    >
+                                      {restockingOrderId === order.id
+                                        ? 'Restocking...'
+                                        : 'Inspect Return & Approve Restock'}
+                                    </button>
+                                  </div>
+                                )}
+
                               {ordError && (
                                 <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
                                   {ordError}
@@ -2784,6 +3663,35 @@ export function AdminView({
                       maxLength={160}
                       className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
                     />
+                  </div>
+
+                  {/* Honest Payment Gateway Controls */}
+                  <div className="border border-[#E6E2DA] bg-[#FAF9F6] p-4 space-y-3 text-xs">
+                    <div className="flex items-center gap-2 font-semibold text-[#111111]">
+                      <ShieldCheck className="w-4 h-4 text-[#2D6A4F]" />
+                      <span>Payment Methods &amp; Razorpay Status</span>
+                    </div>
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cfgCodEnabled}
+                        onChange={(e) => setCfgCodEnabled(e.target.checked)}
+                      />
+                      <span className="font-medium text-[#111111]">
+                        Enable Cash on Delivery (COD) at Checkout
+                      </span>
+                    </label>
+                    <div className="bg-white border border-[#DCD6CC] p-3 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#111111]">Razorpay Online Payments</span>
+                        <span className="text-[11px] font-semibold text-[#9E2A2B]">
+                          Not Connected
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#5C564E] leading-relaxed">
+                        {razorpayStatus.message}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="submit"

@@ -136,7 +136,7 @@ export async function compressProductImages(
 
   // Keep per-image target tighter when uploading more photos so total stays well below 1 MB Firestore doc limit
   const plannedTotal = existingCount + slice.length;
-  const targetPerImage = plannedTotal >= 6 ? 95_000 : plannedTotal >= 4 ? 115_000 : 140_000;
+  const targetPerImage = plannedTotal >= 6 ? 85_000 : plannedTotal >= 4 ? 100_000 : 120_000;
 
   const dataUrls: string[] = [];
   for (const file of slice) {

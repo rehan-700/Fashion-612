@@ -2,22 +2,32 @@
   "entities": {
     "Product": {
       "title": "Product",
-      "description": "Public storefront catalog item visible to customers. Private cost and profit margin fields live separately in ProductCost.",
+      "description": "Public storefront catalog item visible to customers. Private cost, profit margins, sourcing method, and Meesho product codes live strictly in admin-only ProductCost.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productCode": { "type": "string", "maxLength": 24, "pattern": "^F612-[0-9]{6,}$" },
         "sku": { "type": "string", "maxLength": 32 },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
-        "category": { "type": "string", "enum": ["Kurtis", "Sarees", "Lehengas", "Co-ord Sets", "Menswear"] },
+        "category": { "type": "string", "minLength": 2, "maxLength": 40 },
         "description": { "type": "string", "maxLength": 1500 },
         "fabric": { "type": "string", "maxLength": 120 },
         "care": { "type": "string", "maxLength": 200 },
         "color": { "type": "string", "maxLength": 60 },
+        "colors": { "type": "array" },
         "price": { "type": "number" },
         "mrp": { "type": "number" },
         "stock": { "type": "number" },
+        "reservedStockTotal": { "type": "number" },
         "sizes": { "type": "array" },
-        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "variants": { "type": "array" },
+        "manualOutOfStock": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "imageUrls": { "type": "array" },
+        "uploadedByAdminId": { "type": "string", "enum": ["partner1", "partner2"] },
+        "uploadedByName": { "type": "string", "maxLength": 80 },
+        "uploadedByPhone": { "type": "string", "maxLength": 20 },
         "badge": { "type": "string", "maxLength": 32 },
         "featured": { "type": "boolean" },
         "active": { "type": "boolean" },
@@ -28,17 +38,85 @@
       },
       "required": ["sku", "name", "category", "description", "price", "mrp", "stock", "sizes", "imageUrl", "featured", "active", "createdAt", "updatedAt"]
     },
+    "ProductVariant": {
+      "title": "ProductVariant",
+      "description": "Per size+color inventory record enabling atomic reservation on checkout and deduction on dispatch.",
+      "type": "object",
+      "properties": {
+        "variantId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "size": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "color": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "physicalStock": { "type": "number" },
+        "reservedStock": { "type": "number" },
+        "manualOutOfStock": { "type": "boolean" },
+        "lowStockThreshold": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["variantId", "size", "color", "physicalStock", "reservedStock", "manualOutOfStock", "updatedAt"]
+    },
     "ProductCost": {
       "title": "ProductCost",
-      "description": "Admin-only private cost price and partner margin notes isolated from public catalog.",
+      "description": "Admin-only private cost price, sourcing method, supplier notes, and Meesho product code completely isolated from public storefront.",
       "type": "object",
       "properties": {
         "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "costPrice": { "type": "number" },
         "internalNotes": { "type": "string", "maxLength": 500 },
+        "meeshoProductCode": { "type": "string", "maxLength": 64 },
+        "sourcingMethod": { "type": "string", "enum": ["own", "meesho"] },
+        "supplierNotes": { "type": "string", "maxLength": 500 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["productId", "costPrice", "updatedAt"]
+    },
+    "InventoryLog": {
+      "title": "InventoryLog",
+      "description": "Append-only stock movement audit trail recording every order reservation, shipment deduction, cancellation release, restock, and manual admin adjustment.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 64 },
+        "productCode": { "type": "string", "maxLength": 24 },
+        "productName": { "type": "string", "maxLength": 120 },
+        "variantId": { "type": "string", "maxLength": 80 },
+        "size": { "type": "string", "maxLength": 32 },
+        "color": { "type": "string", "maxLength": 60 },
+        "prevPhysical": { "type": "number" },
+        "newPhysical": { "type": "number" },
+        "prevReserved": { "type": "number" },
+        "newReserved": { "type": "number" },
+        "delta": { "type": "number" },
+        "reason": { "type": "string", "enum": ["initial_stock", "order_placed", "order_shipped", "order_cancelled", "return_restocked", "admin_adjust", "manual_oos", "restock"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["customer", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "variantId", "size", "color", "prevPhysical", "newPhysical", "prevReserved", "newReserved", "delta", "reason", "actorUid", "actorRole", "createdAt"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Monotonically increasing admin-only counter for permanent Fashion 612 product codes (never decremented or deleted).",
+      "type": "object",
+      "properties": {
+        "nextSeq": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nextSeq", "updatedAt"]
+    },
+    "StoreCategory": {
+      "title": "StoreCategory",
+      "description": "Storefront category metadata managed by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "createdAt", "updatedAt"]
     },
     "Review": {
       "title": "Review",
@@ -56,7 +134,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private customer profile and saved shipping address.",
+      "description": "Private customer profile and default shipping address.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128 },
@@ -74,6 +152,26 @@
       },
       "required": ["userId", "email", "displayName", "createdAt", "updatedAt"]
     },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Saved customer delivery address entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 40 },
+        "recipientName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "houseBuilding": { "type": "string", "maxLength": 160 },
+        "streetLocality": { "type": "string", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 6, "pattern": "^[1-9][0-9]{5}$" },
+        "country": { "type": "string", "maxLength": 60 },
+        "isDefault": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "label", "recipientName", "phone", "houseBuilding", "streetLocality", "city", "state", "pincode", "country", "updatedAt"]
+    },
     "WishlistItem": {
       "title": "WishlistItem",
       "description": "Saved product reference in a customer's personal wishlist.",
@@ -86,7 +184,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer purchase order with shipping details and fulfillment status.",
+      "description": "Customer purchase order with shipping details, variant items, payment status, return workflow, and atomic stock tracking.",
       "type": "object",
       "properties": {
         "orderNumber": { "type": "string", "maxLength": 32 },
@@ -95,18 +193,30 @@
         "customerName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "phone": { "type": "string", "minLength": 10, "maxLength": 15 },
         "address": { "type": "string", "minLength": 6, "maxLength": 300 },
+        "houseBuilding": { "type": "string", "maxLength": 160 },
+        "streetLocality": { "type": "string", "maxLength": 160 },
         "city": { "type": "string", "minLength": 2, "maxLength": 80 },
         "state": { "type": "string", "minLength": 2, "maxLength": 80 },
         "pincode": { "type": "string", "maxLength": 6, "pattern": "^[1-9][0-9]{5}$" },
+        "country": { "type": "string", "maxLength": 60 },
+        "billingAddress": { "type": "string", "maxLength": 300 },
         "items": { "type": "array" },
+        "assignedAdmins": { "type": "array" },
         "subtotal": { "type": "number" },
         "shippingFee": { "type": "number" },
         "discount": { "type": "number" },
         "couponCode": { "type": "string", "maxLength": 24 },
         "total": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["COD", "UPI"] },
+        "paymentMethod": { "type": "string", "enum": ["COD", "UPI", "RAZORPAY"] },
+        "paymentStatus": { "type": "string", "enum": ["cod_pending", "pending", "paid", "failed", "refunded"] },
         "paymentRef": { "type": "string", "maxLength": 64 },
-        "status": { "type": "string", "enum": ["placed", "confirmed", "shipped", "delivered", "cancelled"] },
+        "status": { "type": "string", "enum": ["placed", "pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "returned"] },
+        "returnStatus": { "type": "string", "enum": ["none", "requested", "approved", "rejected", "restocked"] },
+        "returnReason": { "type": "string", "maxLength": 300 },
+        "refundStatus": { "type": "string", "enum": ["none", "pending", "processed"] },
+        "stockReserved": { "type": "boolean" },
+        "stockDeducted": { "type": "boolean" },
+        "idempotencyKey": { "type": "string", "maxLength": 64 },
         "courierName": { "type": "string", "maxLength": 60 },
         "trackingId": { "type": "string", "maxLength": 64 },
         "termsAccepted": { "type": "boolean" },
@@ -117,13 +227,14 @@
     },
     "OrderFinancial": {
       "title": "OrderFinancial",
-      "description": "Admin-only private order cost and net profit breakdown for partner split tracking.",
+      "description": "Admin-only private order cost, net profit breakdown, and supplier fulfilment status.",
       "type": "object",
       "properties": {
         "orderId": { "type": "string", "maxLength": 128 },
         "costTotal": { "type": "number" },
         "netProfit": { "type": "number" },
         "internalNote": { "type": "string", "maxLength": 400 },
+        "supplierFulfilmentStatus": { "type": "string", "enum": ["not_applicable", "pending_order", "ordered_from_supplier", "packed", "dispatched", "delivered"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orderId", "costTotal", "netProfit", "updatedAt"]
@@ -148,25 +259,37 @@
       "type": "object",
       "properties": {
         "whatsappNumber": { "type": "string", "maxLength": 20 },
-        "instagramHandle": { "type": "string", "maxLength": 60 },
+        "partnerOneName": { "type": "string", "maxLength": 80 },
+        "partnerOnePhone": { "type": "string", "maxLength": 20 },
+        "partnerTwoName": { "type": "string", "maxLength": 80 },
+        "partnerTwoPhone": { "type": "string", "maxLength": 20 },
+        "instagramHandle": { "type": "string", "maxLength": 200 },
+        "facebookUrl": { "type": "string", "maxLength": 240 },
+        "youtubeUrl": { "type": "string", "maxLength": 240 },
+        "otherSocialLabel": { "type": "string", "maxLength": 40 },
+        "otherSocialUrl": { "type": "string", "maxLength": 240 },
         "upiId": { "type": "string", "maxLength": 80 },
         "announcement": { "type": "string", "maxLength": 160 },
         "shippingFee": { "type": "number" },
         "freeShippingThreshold": { "type": "number" },
+        "codEnabled": { "type": "boolean" },
+        "onlinePaymentsEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["whatsappNumber", "instagramHandle", "upiId", "shippingFee", "freeShippingThreshold", "updatedAt"]
     },
     "PartnerSettings": {
       "title": "PartnerSettings",
-      "description": "Admin-only partner names and profit split configuration.",
+      "description": "Admin-only partner names, phones, and profit split configuration.",
       "type": "object",
       "properties": {
         "partnerOneName": { "type": "string", "maxLength": 80 },
         "partnerOneEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "partnerOnePhone": { "type": "string", "maxLength": 20 },
         "partnerOneSplit": { "type": "number" },
         "partnerTwoName": { "type": "string", "maxLength": 80 },
         "partnerTwoEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "partnerTwoPhone": { "type": "string", "maxLength": 20 },
         "partnerTwoSplit": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -200,19 +323,39 @@
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "Product" },
-      "description": "Public storefront catalog items (no cost or margin data)."
+      "description": "Public storefront catalog items (strictly no cost, sourcing, or Meesho data)."
+    },
+    "/products/{productId}/variants/{variantId}": {
+      "schema": { "$ref": "ProductVariant" },
+      "description": "Per-variant physical and reserved stock with atomic customer reservation rules."
     },
     "/products/{productId}/reviews/{reviewId}": {
       "schema": { "$ref": "Review" },
       "description": "Public customer reviews tied to a product."
     },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "StoreCategory" },
+      "description": "Public storefront categories managed by admins."
+    },
     "/productCosts/{productId}": {
       "schema": { "$ref": "ProductCost" },
-      "description": "Admin-only private cost price and partner notes."
+      "description": "Admin-only private cost price, sourcing method, supplier notes, and Meesho product codes."
+    },
+    "/inventoryLogs/{logId}": {
+      "schema": { "$ref": "InventoryLog" },
+      "description": "Append-only stock movement audit logs."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "Counter" },
+      "description": "Admin-only monotonic sequence counters for permanent product codes."
     },
     "/users/{userId}": {
       "schema": { "$ref": "UserProfile" },
-      "description": "Private customer profile and delivery address."
+      "description": "Private customer profile and default delivery address."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "SavedAddress" },
+      "description": "Saved customer delivery addresses scoped to owner or admin."
     },
     "/users/{userId}/wishlist/{productId}": {
       "schema": { "$ref": "WishlistItem" },
@@ -224,7 +367,7 @@
     },
     "/orderFinancials/{orderId}": {
       "schema": { "$ref": "OrderFinancial" },
-      "description": "Admin-only order cost and profit tracking."
+      "description": "Admin-only order cost, profit, and private supplier fulfilment tracking."
     },
     "/coupons/{couponCode}": {
       "schema": { "$ref": "Coupon" },
@@ -232,7 +375,7 @@
     },
     "/storeConfig/{configId}": {
       "schema": { "$ref": "StorePublicConfig" },
-      "description": "Storefront configuration ('public' and 'texts' are world-readable; 'partners' is admin-only)."
+      "description": "Storefront configuration ('public' and 'texts' world-readable; 'partners' admin-only)."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "AdminMember" },

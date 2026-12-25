@@ -5,12 +5,17 @@ import {
   ChevronRight,
   Heart,
   MessageCircle,
+  Minus,
+  Plus,
+  RotateCcw,
   Ruler,
   ShoppingBag,
   Star,
   Truck,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
@@ -21,32 +26,44 @@ import {
   formatINR,
   isValidIndianPincode,
 } from '../utils/commerce';
+import {
+  getProductColors,
+  getVariantAvailableStock,
+  isLowStock,
+} from '../utils/inventory';
 import { createProductReview, fetchProductReviews, formatOrderDate } from '../services/store';
 
 interface ProductDetailModalProps {
   product: Product | null;
+  relatedProducts?: Product[];
   storeConfig: StorePublicConfig;
   user: User | null;
   isWishlisted: boolean;
   onClose: () => void;
-  onAddToBag: (product: Product, size: string) => void;
-  onBuyNow: (product: Product, size: string) => void;
+  onSelectRelated?: (product: Product) => void;
+  onAddToBag: (product: Product, size: string, color?: string, quantity?: number) => void;
+  onBuyNow: (product: Product, size: string, color?: string, quantity?: number) => void;
   onToggleWishlist: (productId: string) => void;
   onRequireLogin: () => void;
 }
 
 export function ProductDetailModal({
   product,
+  relatedProducts = [],
   storeConfig,
   user,
   isWishlisted,
   onClose,
+  onSelectRelated,
   onAddToBag,
   onBuyNow,
   onToggleWishlist,
   onRequireLogin,
 }: ProductDetailModalProps) {
   const [selectedSize, setSelectedSize] = useState('');
+  const [selectedColor, setSelectedColor] = useState('');
+  const [quantity, setQuantity] = useState(1);
+  const [zoomed, setZoomed] = useState(false);
   const [showSizeGuide, setShowSizeGuide] = useState(false);
   const [pin, setPin] = useState('');
   const [pinStatus, setPinStatus] = useState<'idle' | 'ok' | 'invalid'>('idle');
@@ -63,6 +80,9 @@ export function ProductDetailModal({
   useEffect(() => {
     if (!product) return;
     setSelectedSize(product.sizes[0] || 'Free Size');
+    setSelectedColor(getProductColors(product)[0] || 'Standard');
+    setQuantity(1);
+    setZoomed(false);
     setPinStatus('idle');
     setAddedFlash(false);
     setActiveImgIdx(0);
@@ -98,25 +118,32 @@ export function ProductDetailModal({
   const safeIdx = Math.min(activeImgIdx, gallery.length - 1);
   const currentImg = gallery[safeIdx];
 
+  const colors = getProductColors(product);
+  const chosenSize = selectedSize || product.sizes[0] || 'Free Size';
+  const chosenColor = selectedColor || colors[0] || 'Standard';
+  const variantStock = getVariantAvailableStock(product, chosenSize, chosenColor);
+  const outOfStock = variantStock <= 0;
+  const lowStock = isLowStock(variantStock);
+  const maxQty = Math.max(1, Math.min(10, variantStock));
+
   const contactPhone = (product.uploadedByPhone || '').trim() || storeConfig.whatsappNumber;
   const contactLabel = (product.uploadedByPhone || '').trim() && product.uploadedByName
     ? `Ask ${product.uploadedByName} on WhatsApp`
     : 'Ask a Question on WhatsApp';
 
   const discountPct = calculateDiscountPercent(product.mrp, product.price);
-  const outOfStock = product.stock <= 0;
-  const chosenSize = selectedSize || product.sizes[0] || 'Free Size';
+  const publicCode = product.productCode || product.sku;
 
   const handleAdd = () => {
     if (outOfStock) return;
-    onAddToBag(product, chosenSize);
+    onAddToBag(product, chosenSize, chosenColor, Math.min(quantity, maxQty));
     setAddedFlash(true);
     window.setTimeout(() => setAddedFlash(false), 1200);
   };
 
   const handleBuyNow = () => {
     if (outOfStock) return;
-    onBuyNow(product, chosenSize);
+    onBuyNow(product, chosenSize, chosenColor, Math.min(quantity, maxQty));
   };
 
   const handleCheckPin = (e: React.FormEvent) => {
@@ -202,7 +229,7 @@ export function ProductDetailModal({
         {/* Scrollable product content */}
         <div className="flex-1 overflow-y-auto overscroll-contain">
           <div className="grid grid-cols-1 md:grid-cols-2">
-            {/* Left: Multi-Photo Gallery */}
+            {/* Left: Multi-Photo Gallery with Zoom */}
             <div className="bg-[#F3F1EC] flex flex-col">
               <div className="aspect-[3/4] md:aspect-auto md:min-h-[460px] flex-1 relative overflow-hidden">
                 {!failedIndices[safeIdx] ? (
@@ -210,10 +237,13 @@ export function ProductDetailModal({
                     src={currentImg}
                     alt={`${product.name} photo ${safeIdx + 1}`}
                     referrerPolicy="no-referrer"
+                    onClick={() => setZoomed((z) => !z)}
                     onError={() =>
                       setFailedIndices((prev) => ({ ...prev, [safeIdx]: true }))
                     }
-                    className="w-full h-full object-cover object-top"
+                    className={`w-full h-full object-cover object-top transition-transform duration-300 cursor-zoom-in ${
+                      zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
+                    }`}
                   />
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
@@ -224,13 +254,23 @@ export function ProductDetailModal({
                   </div>
                 )}
 
+                <button
+                  type="button"
+                  onClick={() => setZoomed((z) => !z)}
+                  aria-label={zoomed ? 'Zoom out photo' : 'Zoom in photo'}
+                  className="absolute top-2.5 right-2.5 w-8 h-8 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
+                >
+                  {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+                </button>
+
                 {gallery.length > 1 && (
                   <>
                     <button
                       type="button"
-                      onClick={() =>
-                        setActiveImgIdx((i) => (i - 1 + gallery.length) % gallery.length)
-                      }
+                      onClick={() => {
+                        setZoomed(false);
+                        setActiveImgIdx((i) => (i - 1 + gallery.length) % gallery.length);
+                      }}
                       aria-label="Previous photo"
                       className="absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
                     >
@@ -238,7 +278,10 @@ export function ProductDetailModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveImgIdx((i) => (i + 1) % gallery.length)}
+                      onClick={() => {
+                        setZoomed(false);
+                        setActiveImgIdx((i) => (i + 1) % gallery.length);
+                      }}
                       aria-label="Next photo"
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
                     >
@@ -282,7 +325,9 @@ export function ProductDetailModal({
               <div className="flex items-center flex-wrap gap-2 text-xs text-[#5C564E] mb-2">
                 <span>{product.category}</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono">{product.sku}</span>
+                <span className="font-mono font-medium text-[#111111]" title="Permanent Fashion 612 Product Code">
+                  {publicCode}
+                </span>
                 {avgRating && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -321,8 +366,39 @@ export function ProductDetailModal({
                 {product.description}
               </p>
 
-              {/* Size Selector */}
-              <div className="mb-5">
+              {/* Colour Selector (when multiple colours exist) */}
+              {colors.length > 1 && (
+                <div className="mb-4">
+                  <span className="block text-xs font-semibold tracking-wide uppercase text-[#111111] mb-2">
+                    Select Colour: <span className="font-normal normal-case text-[#5C564E]">{chosenColor}</span>
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {colors.map((c) => {
+                      const active = chosenColor === c;
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => {
+                            setSelectedColor(c);
+                            setQuantity(1);
+                          }}
+                          className={`px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-black text-[#DFBE6F] border-black'
+                              : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                          }`}
+                        >
+                          {c}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Size Selector with variant stock */}
+              <div className="mb-4">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold tracking-wide uppercase text-[#111111]">
                     Select Size
@@ -339,14 +415,23 @@ export function ProductDetailModal({
                 <div className="flex flex-wrap gap-2">
                   {(product.sizes || ['Free Size']).map((size) => {
                     const active = selectedSize === size;
+                    const sizeAvail = getVariantAvailableStock(product, size, chosenColor);
+                    const sizeOos = sizeAvail <= 0;
                     return (
                       <button
                         key={size}
                         type="button"
-                        onClick={() => setSelectedSize(size)}
+                        onClick={() => {
+                          setSelectedSize(size);
+                          setQuantity(1);
+                        }}
                         className={`min-w-[48px] px-3.5 py-2 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                           active
-                            ? 'bg-black text-white border-black'
+                            ? sizeOos
+                              ? 'bg-[#9E2A2B] text-white border-[#9E2A2B]'
+                              : 'bg-black text-white border-black'
+                            : sizeOos
+                            ? 'bg-[#F3F1EC] text-[#787168] border-[#E6E2DA] line-through'
                             : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
                         }`}
                       >
@@ -355,6 +440,17 @@ export function ProductDetailModal({
                     );
                   })}
                 </div>
+                <p
+                  className={`text-xs mt-2 font-medium tabular-nums ${
+                    outOfStock ? 'text-[#9E2A2B]' : lowStock ? 'text-[#A68232]' : 'text-[#2D6A4F]'
+                  }`}
+                >
+                  {outOfStock
+                    ? 'This size / colour combination is currently Out of Stock.'
+                    : lowStock
+                    ? `Only ${variantStock} left in stock for ${chosenSize}.`
+                    : `${variantStock} available for ${chosenSize}`}
+                </p>
                 {showSizeGuide && (
                   <div className="mt-3 p-3 bg-[#F3F1EC] text-xs text-[#5C564E] overflow-x-auto">
                     <table className="w-full text-left tabular-nums">
@@ -377,6 +473,36 @@ export function ProductDetailModal({
                   </div>
                 )}
               </div>
+
+              {/* Quantity Selector */}
+              {!outOfStock && (
+                <div className="flex items-center gap-3 mb-5">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                    Quantity
+                  </span>
+                  <div className="inline-flex items-center border border-[#E6E2DA] bg-white">
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                      className="w-8 h-8 flex items-center justify-center hover:bg-[#F3F1EC] cursor-pointer"
+                      aria-label="Decrease quantity"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="w-8 text-center text-xs font-semibold tabular-nums">
+                      {quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
+                      className="w-8 h-8 flex items-center justify-center hover:bg-[#F3F1EC] cursor-pointer"
+                      aria-label="Increase quantity"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Desktop Primary Actions: Buy Now + Add to Bag + Wishlist */}
               <div className="hidden sm:flex items-center gap-2.5 mb-4">
@@ -454,26 +580,34 @@ export function ProductDetailModal({
               )}
 
               {/* Specifications */}
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 py-4 border-y border-[#E6E2DA] text-xs mb-5">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 py-4 border-y border-[#E6E2DA] text-xs mb-4">
+                <div>
+                  <dt className="text-[#5C564E] mb-0.5">Product Code</dt>
+                  <dd className="font-mono font-medium text-[#111111]">{publicCode}</dd>
+                </div>
                 <div>
                   <dt className="text-[#5C564E] mb-0.5">Fabric</dt>
                   <dd className="font-medium text-[#111111]">{product.fabric || 'Curated Indian Textile'}</dd>
                 </div>
                 <div>
-                  <dt className="text-[#5C564E] mb-0.5">Color</dt>
-                  <dd className="font-medium text-[#111111]">{product.color || 'As pictured'}</dd>
+                  <dt className="text-[#5C564E] mb-0.5">Colour</dt>
+                  <dd className="font-medium text-[#111111]">{chosenColor}</dd>
                 </div>
                 <div>
                   <dt className="text-[#5C564E] mb-0.5">Care</dt>
                   <dd className="font-medium text-[#111111]">{product.care || 'Dry clean recommended'}</dd>
                 </div>
-                <div>
-                  <dt className="text-[#5C564E] mb-0.5">Availability</dt>
-                  <dd className="font-medium text-[#111111] tabular-nums">
-                    {outOfStock ? 'Out of stock' : `${product.stock} in stock`}
-                  </dd>
-                </div>
               </dl>
+
+              <div className="flex items-start gap-2.5 bg-[#F3F1EC] p-3 text-xs text-[#3B3630] mb-5">
+                <RotateCcw className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-[#111111]">7-Day Return &amp; Exchange</p>
+                  <p className="text-[11px] text-[#5C564E] mt-0.5">
+                    Pan-India delivery in 4–7 business days · Cash on Delivery available · Unused items with original tags qualify for inspection-based return or size exchange.
+                  </p>
+                </div>
+              </div>
 
               {/* PIN Delivery Check */}
               <form onSubmit={handleCheckPin} className="mb-6">
@@ -600,6 +734,42 @@ export function ProductDetailModal({
               </div>
             </div>
           </div>
+
+          {/* Related Products */}
+          {relatedProducts.length > 0 && (
+            <div className="border-t border-[#E6E2DA] bg-white p-5 sm:p-6">
+              <h3 className="font-display text-xl text-[#111111] mb-3">
+                You May Also Like
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {relatedProducts.slice(0, 4).map((rp) => (
+                  <button
+                    key={rp.id}
+                    type="button"
+                    onClick={() => onSelectRelated?.(rp)}
+                    className="text-left group cursor-pointer border border-[#EAE5DC] hover:border-[#C9A24B] overflow-hidden bg-[#FAF9F6]"
+                  >
+                    <div className="aspect-[3/4] bg-[#F3F1EC] overflow-hidden">
+                      <img
+                        src={rp.imageUrl}
+                        alt={rp.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+                    <div className="p-2">
+                      <p className="text-[11px] font-medium text-[#111111] line-clamp-1">
+                        {rp.name}
+                      </p>
+                      <p className="text-xs font-semibold text-[#A68232] tabular-nums">
+                        {formatINR(rp.price)}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Mobile Pinned Purchase Bar: Heart + Add to Bag + Direct Buy Now */}

@@ -69,12 +69,13 @@ service cloud.firestore {
           'stock', 'sizes', 'imageUrl', 'featured', 'active', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'sku', 'name', 'category', 'description', 'fabric', 'care', 'color',
-          'price', 'mrp', 'stock', 'sizes', 'imageUrl', 'imageUrls',
-          'uploadedByAdminId', 'uploadedByName', 'uploadedByPhone',
+          'id', 'productCode', 'sku', 'name', 'category', 'description', 'fabric', 'care', 'color', 'colors',
+          'price', 'mrp', 'stock', 'reservedStockTotal', 'sizes', 'variants', 'manualOutOfStock', 'archived',
+          'imageUrl', 'imageUrls', 'uploadedByAdminId', 'uploadedByName', 'uploadedByPhone',
           'badge', 'featured', 'active', 'ratingAvg', 'ratingCount', 'createdAt', 'updatedAt'
         ])
         && isValidOptionalString(data, 'id', 64)
+        && (!( 'productCode' in data ) || (data.productCode is string && data.productCode.matches('^F612-[0-9]{6,}$')))
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 32
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 40
@@ -82,14 +83,19 @@ service cloud.firestore {
         && isValidOptionalString(data, 'fabric', 120)
         && isValidOptionalString(data, 'care', 200)
         && isValidOptionalString(data, 'color', 60)
+        && (!( 'colors' in data ) || (data.colors is list && data.colors.size() >= 1 && data.colors.size() <= 12 && data.colors[0] is string))
         && isValidOptionalString(data, 'badge', 32)
         && (!( 'uploadedByAdminId' in data ) || data.uploadedByAdminId in ['partner1', 'partner2'])
         && isValidOptionalString(data, 'uploadedByName', 80)
         && isValidOptionalString(data, 'uploadedByPhone', 20)
         && data.price is number && data.price > 0 && data.price <= 500000
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
-        && data.stock is number && data.stock >= 0 && data.stock <= 10000
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
+        && (!( 'reservedStockTotal' in data ) || (data.reservedStockTotal is number && data.reservedStockTotal >= 0 && data.reservedStockTotal <= 100000))
         && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 10 && data.sizes[0] is string
+        && (!( 'variants' in data ) || (data.variants is list && data.variants.size() <= 60))
+        && (!( 'manualOutOfStock' in data ) || data.manualOutOfStock is bool)
+        && (!( 'archived' in data ) || data.archived is bool)
         && isSafeImageUrl(data.imageUrl)
         && (!( 'imageUrls' in data ) || (data.imageUrls is list && data.imageUrls.size() >= 1 && data.imageUrls.size() <= 7 && isSafeImageUrl(data.imageUrls[0])))
         && data.featured is bool
@@ -97,6 +103,23 @@ service cloud.firestore {
         && (!( 'ratingAvg' in data ) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
         && (!( 'ratingCount' in data ) || (data.ratingCount is number && data.ratingCount >= 0))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVariant(data, variantId) {
+      return data.keys().hasAll([
+          'variantId', 'size', 'color', 'physicalStock', 'reservedStock', 'manualOutOfStock', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'variantId', 'size', 'color', 'physicalStock', 'reservedStock', 'manualOutOfStock', 'lowStockThreshold', 'updatedAt'
+        ])
+        && data.variantId is string && data.variantId == variantId && isValidId(data.variantId)
+        && data.size is string && data.size.size() >= 1 && data.size.size() <= 32
+        && data.color is string && data.color.size() >= 1 && data.color.size() <= 60
+        && data.physicalStock is number && data.physicalStock >= 0 && data.physicalStock <= 100000
+        && data.reservedStock is number && data.reservedStock >= 0 && data.reservedStock <= 100000
+        && data.manualOutOfStock is bool
+        && (!( 'lowStockThreshold' in data ) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000))
         && data.updatedAt is timestamp;
     }
 
@@ -113,11 +136,50 @@ service cloud.firestore {
 
     function isValidProductCost(data) {
       return data.keys().hasAll(['productId', 'costPrice', 'updatedAt'])
-        && data.keys().hasOnly(['productId', 'costPrice', 'internalNotes', 'updatedAt'])
+        && data.keys().hasOnly([
+          'productId', 'costPrice', 'internalNotes',
+          'meeshoProductCode', 'sourcingMethod', 'supplierNotes', 'updatedAt'
+        ])
         && isValidId(data.productId)
         && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 500000
         && isValidOptionalString(data, 'internalNotes', 500)
+        && isValidOptionalString(data, 'meeshoProductCode', 64)
+        && (!( 'sourcingMethod' in data ) || data.sourcingMethod in ['own', 'meesho'])
+        && isValidOptionalString(data, 'supplierNotes', 500)
         && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryLog(data) {
+      return data.keys().hasAll([
+          'productId', 'productName', 'variantId', 'size', 'color',
+          'prevPhysical', 'newPhysical', 'prevReserved', 'newReserved',
+          'delta', 'reason', 'actorUid', 'actorRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productCode', 'productName', 'variantId', 'size', 'color',
+          'prevPhysical', 'newPhysical', 'prevReserved', 'newReserved',
+          'delta', 'reason', 'orderId', 'note', 'actorUid', 'actorRole', 'createdAt'
+        ])
+        && isValidId(data.productId)
+        && isValidOptionalString(data, 'productCode', 24)
+        && data.productName is string && data.productName.size() <= 120
+        && data.variantId is string && data.variantId.size() <= 80
+        && data.size is string && data.size.size() <= 32
+        && data.color is string && data.color.size() <= 60
+        && data.prevPhysical is number && data.prevPhysical >= 0
+        && data.newPhysical is number && data.newPhysical >= 0
+        && data.prevReserved is number && data.prevReserved >= 0
+        && data.newReserved is number && data.newReserved >= 0
+        && data.delta is number
+        && data.reason in [
+          'initial_stock', 'order_placed', 'order_shipped', 'order_cancelled',
+          'return_restocked', 'admin_adjust', 'manual_oos', 'restock'
+        ]
+        && isValidOptionalString(data, 'orderId', 128)
+        && isValidOptionalString(data, 'note', 300)
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.actorRole in ['customer', 'admin']
+        && data.createdAt is timestamp;
     }
 
     function isValidReview(data) {
@@ -148,6 +210,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSavedAddress(data, addressId) {
+      return data.keys().hasAll([
+          'id', 'label', 'recipientName', 'phone', 'houseBuilding', 'streetLocality',
+          'city', 'state', 'pincode', 'country', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'label', 'recipientName', 'phone', 'houseBuilding', 'streetLocality',
+          'city', 'state', 'pincode', 'country', 'isDefault', 'updatedAt'
+        ])
+        && data.id is string && data.id == addressId && isValidId(data.id)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 100
+        && data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 20
+        && data.houseBuilding is string && data.houseBuilding.size() >= 2 && data.houseBuilding.size() <= 160
+        && data.streetLocality is string && data.streetLocality.size() >= 2 && data.streetLocality.size() <= 160
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 80
+        && isValidPincode(data.pincode)
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 60
+        && (!( 'isDefault' in data ) || data.isDefault is bool)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidWishlistItem(data, productId) {
       return data.keys().hasAll(['productId', 'addedAt'])
         && data.keys().hasOnly(['productId', 'addedAt'])
@@ -164,10 +249,12 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'orderNumber', 'userId', 'customerEmail', 'customerName', 'phone',
-          'address', 'city', 'state', 'pincode', 'items', 'assignedAdmins', 'subtotal',
-          'shippingFee', 'discount', 'couponCode', 'total', 'paymentMethod',
-          'paymentRef', 'status', 'courierName', 'trackingId',
-          'termsAccepted', 'createdAt', 'updatedAt'
+          'address', 'houseBuilding', 'streetLocality', 'city', 'state', 'pincode', 'country', 'billingAddress',
+          'items', 'assignedAdmins', 'subtotal', 'shippingFee', 'discount', 'couponCode', 'total',
+          'paymentMethod', 'paymentStatus', 'paymentRef',
+          'status', 'returnStatus', 'returnReason', 'refundStatus',
+          'stockReserved', 'stockDeducted', 'idempotencyKey',
+          'courierName', 'trackingId', 'termsAccepted', 'createdAt', 'updatedAt'
         ])
         && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
@@ -175,9 +262,13 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
         && data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15
         && data.address is string && data.address.size() >= 6 && data.address.size() <= 300
+        && isValidOptionalString(data, 'houseBuilding', 160)
+        && isValidOptionalString(data, 'streetLocality', 160)
         && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
         && data.state is string && data.state.size() >= 2 && data.state.size() <= 80
         && isValidPincode(data.pincode)
+        && isValidOptionalString(data, 'country', 60)
+        && isValidOptionalString(data, 'billingAddress', 300)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map
         && (!( 'assignedAdmins' in data ) || (data.assignedAdmins is list && data.assignedAdmins.size() <= 2))
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 5000000
@@ -185,9 +276,16 @@ service cloud.firestore {
         && data.discount is number && data.discount >= 0 && data.discount <= data.subtotal + 1
         && data.total is number && data.total >= 0 && data.total <= 5000000
         && isValidOptionalString(data, 'couponCode', 24)
-        && data.paymentMethod is string && data.paymentMethod in ['COD', 'UPI']
+        && data.paymentMethod is string && data.paymentMethod in ['COD', 'UPI', 'RAZORPAY']
+        && (!( 'paymentStatus' in data ) || data.paymentStatus in ['cod_pending', 'pending', 'paid', 'failed', 'refunded'])
         && isValidOptionalString(data, 'paymentRef', 64)
-        && data.status is string && data.status in ['placed', 'confirmed', 'shipped', 'delivered', 'cancelled']
+        && data.status is string && data.status in ['placed', 'pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned']
+        && (!( 'returnStatus' in data ) || data.returnStatus in ['none', 'requested', 'approved', 'rejected', 'restocked'])
+        && isValidOptionalString(data, 'returnReason', 300)
+        && (!( 'refundStatus' in data ) || data.refundStatus in ['none', 'pending', 'processed'])
+        && (!( 'stockReserved' in data ) || data.stockReserved is bool)
+        && (!( 'stockDeducted' in data ) || data.stockDeducted is bool)
+        && isValidOptionalString(data, 'idempotencyKey', 64)
         && isValidOptionalString(data, 'courierName', 60)
         && isValidOptionalString(data, 'trackingId', 64)
         && data.termsAccepted is bool
@@ -197,11 +295,12 @@ service cloud.firestore {
 
     function isValidOrderFinancial(data) {
       return data.keys().hasAll(['orderId', 'costTotal', 'netProfit', 'updatedAt'])
-        && data.keys().hasOnly(['orderId', 'costTotal', 'netProfit', 'internalNote', 'updatedAt'])
+        && data.keys().hasOnly(['orderId', 'costTotal', 'netProfit', 'internalNote', 'supplierFulfilmentStatus', 'updatedAt'])
         && isValidId(data.orderId)
         && data.costTotal is number && data.costTotal >= 0 && data.costTotal <= 5000000
         && data.netProfit is number && data.netProfit >= -5000000 && data.netProfit <= 5000000
         && isValidOptionalString(data, 'internalNote', 400)
+        && (!( 'supplierFulfilmentStatus' in data ) || data.supplierFulfilmentStatus in ['not_applicable', 'pending_order', 'ordered_from_supplier', 'packed', 'dispatched', 'delivered'])
         && data.updatedAt is timestamp;
     }
 
@@ -222,7 +321,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'whatsappNumber', 'partnerOneName', 'partnerOnePhone', 'partnerTwoName', 'partnerTwoPhone',
           'instagramHandle', 'facebookUrl', 'youtubeUrl', 'otherSocialLabel', 'otherSocialUrl',
-          'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold', 'updatedAt'
+          'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold',
+          'codEnabled', 'onlinePaymentsEnabled', 'updatedAt'
         ])
         && data.whatsappNumber is string && data.whatsappNumber.size() <= 20
         && isValidOptionalString(data, 'partnerOneName', 80)
@@ -238,6 +338,8 @@ service cloud.firestore {
         && isValidOptionalString(data, 'announcement', 160)
         && data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 1000
         && data.freeShippingThreshold is number && data.freeShippingThreshold >= 0 && data.freeShippingThreshold <= 100000
+        && (!( 'codEnabled' in data ) || data.codEnabled is bool)
+        && (!( 'onlinePaymentsEnabled' in data ) || data.onlinePaymentsEnabled is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -326,7 +428,26 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Public Catalog (No cost/margin data allowed here)
+    // Monotonic Permanent Product Code Counter (Admin-only, never reset/deleted)
+    // -------------------------------------------------------------------------
+    match /counters/{counterId} {
+      allow get: if isAdmin() && counterId == 'productCode';
+      allow list: if false;
+      allow create: if isAdmin() && counterId == 'productCode'
+        && incoming().keys().hasAll(['nextSeq', 'updatedAt'])
+        && incoming().keys().hasOnly(['nextSeq', 'updatedAt'])
+        && incoming().nextSeq is number && incoming().nextSeq >= 1 && incoming().nextSeq <= 99999999
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && counterId == 'productCode'
+        && incoming().keys().hasAll(['nextSeq', 'updatedAt'])
+        && incoming().keys().hasOnly(['nextSeq', 'updatedAt'])
+        && incoming().nextSeq is number && incoming().nextSeq > existing().nextSeq && incoming().nextSeq <= 99999999
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Catalog (No cost/margin/Meesho/sourcing fields allowed here)
     // -------------------------------------------------------------------------
     match /products/{productId} {
       allow get: if isValidId(productId) && (resource == null || resource.data.active == true || isAdmin());
@@ -335,8 +456,35 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(productId) && isValidProduct(incoming())
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('productCode' in existing()) || incoming().productCode == existing().productCode);
       allow delete: if isAdmin() && isValidId(productId);
+
+      // Variant inventory subcollection: admin full control; verified customer may ONLY atomically reserve up to physicalStock
+      match /variants/{variantId} {
+        allow get: if isValidId(productId) && isValidId(variantId);
+        allow list: if isValidId(productId);
+        allow create: if isAdmin() && isValidId(productId) && isValidId(variantId)
+          && isValidVariant(incoming(), variantId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(productId) && isValidId(variantId) && isValidVariant(incoming(), variantId) && (
+          (
+            isAdmin()
+            && incoming().variantId == existing().variantId
+            && incoming().updatedAt == request.time
+          ) || (
+            isVerified() && !isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reservedStock', 'updatedAt'])
+            && existing().manualOutOfStock == false
+            && incoming().reservedStock > existing().reservedStock
+            && incoming().reservedStock <= existing().physicalStock
+            && incoming().updatedAt == request.time
+            && get(/databases/$(database)/documents/products/$(productId)).data.get('manualOutOfStock', false) == false
+            && get(/databases/$(database)/documents/products/$(productId)).data.active == true
+          )
+        );
+        allow delete: if isAdmin() && isValidId(productId) && isValidId(variantId);
+      }
 
       match /reviews/{reviewId} {
         allow get: if isValidId(productId) && isValidId(reviewId);
@@ -368,7 +516,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Admin-Only Private Product Cost & Margin Records
+    // Admin-Only Private Product Cost, Sourcing & Meesho Product Code Records
     // -------------------------------------------------------------------------
     match /productCosts/{productId} {
       allow get: if isAdmin() && isValidId(productId);
@@ -381,7 +529,23 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Customer Profiles & Wishlists (PII isolated to owner or admin)
+    // Append-Only Inventory Transaction History
+    // -------------------------------------------------------------------------
+    match /inventoryLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isValidInventoryLog(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isAdmin() && incoming().actorRole == 'admin')
+          || (isVerified() && !isAdmin() && incoming().actorRole == 'customer' && incoming().reason == 'order_placed' && incoming().delta < 0)
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Customer Profiles, Saved Addresses & Wishlists (PII isolated)
     // -------------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -404,6 +568,19 @@ service cloud.firestore {
           )
         );
       allow delete: if isAdmin() && isValidId(userId);
+
+      match /addresses/{addressId} {
+        allow get: if isValidId(userId) && isValidId(addressId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(addressId)
+          && isValidSavedAddress(incoming(), addressId)
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(addressId)
+          && isValidSavedAddress(incoming(), addressId)
+          && incoming().id == existing().id
+          && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(addressId);
+      }
 
       match /wishlist/{productId} {
         allow get: if isValidId(userId) && isValidId(productId) && isOwner(userId);
@@ -431,7 +608,8 @@ service cloud.firestore {
         && incoming().discount <= incoming().subtotal
         && (('couponCode' in incoming()) || incoming().discount == 0)
         && incoming().total == (incoming().subtotal - incoming().discount + incoming().shippingFee)
-        && incoming().status == 'placed'
+        && incoming().status in ['placed', 'pending']
+        && (!( 'paymentStatus' in incoming() ) || incoming().paymentStatus in ['cod_pending', 'pending'])
         && incoming().termsAccepted == true
         && !('courierName' in incoming())
         && (!( 'trackingId' in incoming() ) || incoming().trackingId.matches('^F612-TRK-[0-9]{8}-[A-HJ-NP-Z2-9]{6,8}$'))
@@ -444,23 +622,35 @@ service cloud.firestore {
           && incoming().orderNumber == existing().orderNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'courierName', 'trackingId', 'paymentRef', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'courierName', 'trackingId', 'paymentRef', 'paymentStatus',
+            'returnStatus', 'refundStatus', 'stockReserved', 'stockDeducted', 'updatedAt'
+          ])
         ) || (
           isOwner(existing().userId)
-          && existing().status == 'placed'
+          && existing().status in ['placed', 'pending']
           && incoming().status == 'cancelled'
           && incoming().userId == existing().userId
           && incoming().orderNumber == existing().orderNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        ) || (
+          isOwner(existing().userId)
+          && existing().status == 'delivered'
+          && incoming().returnStatus == 'requested'
+          && incoming().userId == existing().userId
+          && incoming().orderNumber == existing().orderNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['returnStatus', 'returnReason', 'updatedAt'])
         )
       );
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
     // -------------------------------------------------------------------------
-    // Admin-Only Order Cost & Profit Records
+    // Admin-Only Order Cost, Profit & Private Supplier Fulfilment Records
     // -------------------------------------------------------------------------
     match /orderFinancials/{orderId} {
       allow get: if isAdmin() && isValidId(orderId);
@@ -486,7 +676,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Store Configuration ('public' readable by all, 'partners' admin only)
+    // Store Configuration ('public' and 'texts' readable by all, 'partners' admin only)
     // -------------------------------------------------------------------------
     match /storeConfig/{configId} {
       allow get: if (configId == 'public') || (configId == 'texts') || (configId == 'partners' && isAdmin());

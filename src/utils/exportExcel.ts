@@ -112,14 +112,17 @@ function buildOrderRows(
         itemsList
           .map(
             (i) =>
-              `${i.name} (${i.size}) x${i.quantity}${
+              `${i.productCode ? `[${i.productCode}] ` : ''}${i.name} (${i.size}${i.color ? `, ${i.color}` : ''}) x${i.quantity}${
                 i.uploadedByName ? ` [${i.uploadedByName}]` : ''
               }`
           )
           .join(' | ')
       ),
       'Payment Method': safe(o.paymentMethod),
+      'Payment Status': safe(o.paymentStatus || (o.paymentMethod === 'COD' ? 'cod_pending' : 'pending')),
       'Payment Ref': safe(o.paymentRef),
+      'Return Status': safe(o.returnStatus || 'none'),
+      'Refund Status': safe(o.refundStatus || 'none'),
       Coupon: safe(o.couponCode),
       'Subtotal (₹)': o.subtotal,
       'Discount (₹)': o.discount,
@@ -170,11 +173,15 @@ function buildProductRows(
   partners?: Pick<PartnerSettings, 'partnerOneName' | 'partnerTwoName'>
 ) {
   return products.map((p) => {
-    const cost = costs[p.id]?.costPrice ?? 0;
+    const priv = costs[p.id];
+    const cost = priv?.costPrice ?? 0;
     const sizesList = Array.isArray(p.sizes) ? p.sizes : [];
     const photoCount = Array.isArray(p.imageUrls) && p.imageUrls.length > 0 ? p.imageUrls.length : p.imageUrl ? 1 : 0;
     return {
+      'F612 Product Code': safe(p.productCode || p.sku),
       SKU: safe(p.sku),
+      'Meesho Code (Private Admin Only)': safe(priv?.meeshoProductCode || ''),
+      'Sourcing Method': safe(priv?.sourcingMethod === 'meesho' ? 'Meesho-Sourced' : 'Own Inventory'),
       Name: safe(p.name),
       Category: safe(p.category),
       'Uploaded By Admin': safe(p.uploadedByName || adminLabel(p.uploadedByAdminId, partners)),
@@ -184,11 +191,13 @@ function buildProductRows(
       'MRP (₹)': p.mrp,
       'Private Cost (₹)': cost,
       'Profit Per Unit (₹)': p.price - cost,
-      Stock: p.stock,
+      'Available Stock': p.stock,
+      'Reserved Stock': p.reservedStockTotal ?? 0,
+      'Manual OOS': p.manualOutOfStock ? 'Yes' : 'No',
       Sizes: safe(sizesList.join(', ')),
       Fabric: safe(p.fabric),
-      Color: safe(p.color),
-      Status: p.active ? 'Live' : 'Hidden',
+      Color: safe((p.colors && p.colors.length > 0 ? p.colors.join(', ') : p.color) || ''),
+      Status: p.archived ? 'Archived' : p.active ? 'Live' : 'Hidden',
     };
   });
 }

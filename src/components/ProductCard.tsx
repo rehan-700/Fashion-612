@@ -2,6 +2,7 @@ import { Heart, Star } from 'lucide-react';
 import { useState } from 'react';
 import { Product } from '../types';
 import { calculateDiscountPercent, formatINR } from '../utils/commerce';
+import { getProductAvailableStock, getProductColors, isLowStock } from '../utils/inventory';
 
 interface ProductCardProps {
   product: Product;
@@ -22,9 +23,13 @@ export function ProductCard({
 }: ProductCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const discountPct = calculateDiscountPercent(product.mrp, product.price);
-  const outOfStock = product.stock <= 0;
+  const availableStock = getProductAvailableStock(product);
+  const outOfStock = availableStock <= 0;
+  const lowStock = isLowStock(availableStock);
+  const colors = getProductColors(product);
   const ratingVal = product.ratingAvg ?? 0;
   const ratingCount = product.ratingCount ?? 0;
+  const publicCode = product.productCode || product.sku;
 
   return (
     <article className="group flex flex-col h-full bg-white border border-[#EAE5DC] hover:border-[#C9A24B] transition-colors overflow-hidden">
@@ -53,6 +58,13 @@ export function ProductCard({
             </div>
           )}
         </button>
+
+        {/* Top-left out of stock overlay label */}
+        {outOfStock && (
+          <span className="absolute top-2 left-2 bg-black/85 text-white text-[10px] font-semibold px-2 py-0.5 uppercase tracking-wider">
+            Out of Stock
+          </span>
+        )}
 
         {/* Top-right circular wishlist button */}
         <button
@@ -89,10 +101,15 @@ export function ProductCard({
         <button
           type="button"
           onClick={() => onSelect(product)}
-          className="text-left text-xs sm:text-[13px] text-[#3B3630] leading-snug mb-1.5 hover:text-[#A68232] transition-colors line-clamp-1 cursor-pointer"
+          className="text-left text-xs sm:text-[13px] text-[#3B3630] leading-snug mb-1 hover:text-[#A68232] transition-colors line-clamp-1 cursor-pointer"
         >
           {product.name}
         </button>
+
+        <div className="flex items-center justify-between gap-2 text-[10px] text-[#787168] font-mono mb-1">
+          <span className="truncate">{publicCode}</span>
+          {colors.length > 1 && <span className="font-sans">{colors.length} colours</span>}
+        </div>
 
         <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
           <span className="text-[15px] sm:text-base font-bold text-[#111111]">
@@ -110,9 +127,15 @@ export function ProductCard({
           )}
         </div>
 
-        {offerBadgeText && !outOfStock && (
+        {offerBadgeText && !outOfStock && !lowStock && (
           <p className="text-[11px] text-[#2D6A4F] font-medium mt-1 truncate">
             {offerBadgeText}
+          </p>
+        )}
+
+        {lowStock && (
+          <p className="text-[11px] text-[#A68232] font-semibold mt-1">
+            Only {availableStock} left
           </p>
         )}
 

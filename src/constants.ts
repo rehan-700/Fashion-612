@@ -96,9 +96,11 @@ export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
   otherSocialLabel: '',
   otherSocialUrl: '',
   upiId: 'fashion612@upi',
-  announcement: 'Free shipping above ₹999 · COD & UPI available',
+  announcement: 'Free shipping above ₹999 · Cash on Delivery available',
   shippingFee: 79,
   freeShippingThreshold: 999,
+  codEnabled: true,
+  onlinePaymentsEnabled: false,
 };
 
 export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
@@ -115,8 +117,8 @@ export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
     'Founded in 2026, Fashion 612 brings together graceful ethnic silhouettes and effortless modern wear under one roof. Every order is quality-checked before dispatch and backed by responsive support directly from our team.',
   trustOneTitle: 'Pan-India Shipping',
   trustOneBody: 'Free delivery above ₹999. Dispatched within 24–48 hours.',
-  trustTwoTitle: 'COD & UPI Accepted',
-  trustTwoBody: 'Pay comfortably at your doorstep or via instant UPI.',
+  trustTwoTitle: 'Cash on Delivery (COD)',
+  trustTwoBody: 'Pay safely at your doorstep. Online prepaid checkout (Razorpay) coming soon.',
   trustThreeTitle: 'Easy Size Exchange',
   trustThreeBody: 'Simple 7-day size exchange assistance via WhatsApp support.',
   loginSideTagline:
@@ -135,7 +137,7 @@ export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
   termsBody:
     'By registering and placing an order on Fashion 612, you agree to the following:\n\n1. Purpose of Data Collection: Your full name, mobile number, email address, and complete delivery address (including city, state, and PIN code) are collected strictly to confirm, process, pack, ship, and provide customer support or size-exchange updates for your Fashion 612 orders.\n\n2. Restricted Admin-Only Access: Your personal information is stored privately and is accessible only to authorized Fashion 612 administrators for order fulfillment and courier coordination. Other customers cannot view your details.\n\n3. Strict Non-Misuse Guarantee: Fashion 612 commits that your contact details and address will never be sold, rented, publicly posted, or misused for unauthorized purposes.\n\n4. Order Accuracy & Delivery: Please verify that your mobile number and delivery address are accurate so our delivery partner can reach you smoothly. You may update your saved details anytime from My Account.\n\n5. Cancellations & Exchanges: Orders may be cancelled while in "Order Placed" status from My Account. Size-exchange requests are supported within 7 days of delivery.',
   footerDescription:
-    'Curated Indian ethnic and contemporary apparel selected for craft, comfort, and timeless style. Dispatched across India with Cash on Delivery and UPI support.',
+    'Curated Indian ethnic and contemporary apparel selected for craft, comfort, and timeless style. Dispatched across India with Cash on Delivery support.',
   footerCopyright: '© 2026 Fashion 612. All rights reserved.',
   footerSubline: 'Since 2026 · Pan-India Boutique',
 };
@@ -171,6 +173,7 @@ export const DEFAULT_COUPONS: Coupon[] = [
 export const STARTER_PRODUCTS: Product[] = [
   {
     id: 'f612-anarkali-emerald',
+    productCode: 'F612-000001',
     sku: 'F612-KR-01',
     name: 'Emerald Banarasi Silk Anarkali Set',
     category: 'Kurtis',
@@ -179,6 +182,7 @@ export const STARTER_PRODUCTS: Product[] = [
     fabric: 'Banarasi Silk Blend',
     care: 'Dry clean recommended',
     color: 'Emerald Green / Antique Gold',
+    colors: ['Emerald Green / Antique Gold'],
     price: 1699,
     mrp: 2999,
     stock: 14,
@@ -192,6 +196,7 @@ export const STARTER_PRODUCTS: Product[] = [
   },
   {
     id: 'f612-saree-blush',
+    productCode: 'F612-000002',
     sku: 'F612-SR-02',
     name: 'Blush Rose Embroidered Organza Saree',
     category: 'Sarees',
@@ -200,6 +205,7 @@ export const STARTER_PRODUCTS: Product[] = [
     fabric: 'Pure Sheer Organza',
     care: 'Dry clean only',
     color: 'Blush Rose / Gold',
+    colors: ['Blush Rose / Gold'],
     price: 1899,
     mrp: 3499,
     stock: 9,
@@ -213,6 +219,7 @@ export const STARTER_PRODUCTS: Product[] = [
   },
   {
     id: 'f612-lehenga-obsidian',
+    productCode: 'F612-000003',
     sku: 'F612-LH-03',
     name: 'Obsidian & Gold Heritage Lehenga Set',
     category: 'Lehengas',
@@ -221,6 +228,7 @@ export const STARTER_PRODUCTS: Product[] = [
     fabric: 'Raw Silk Blend with Net Dupatta',
     care: 'Dry clean only',
     color: 'Obsidian Black / Antique Gold',
+    colors: ['Obsidian Black / Antique Gold'],
     price: 2799,
     mrp: 4999,
     stock: 6,
@@ -234,6 +242,7 @@ export const STARTER_PRODUCTS: Product[] = [
   },
   {
     id: 'f612-coord-champagne',
+    productCode: 'F612-000004',
     sku: 'F612-CS-04',
     name: 'Champagne Tonal Embroidered Co-ord Set',
     category: 'Co-ord Sets',
@@ -242,6 +251,7 @@ export const STARTER_PRODUCTS: Product[] = [
     fabric: 'Cotton Linen Blend',
     care: 'Gentle cold hand wash',
     color: 'Champagne Beige',
+    colors: ['Champagne Beige'],
     price: 1199,
     mrp: 1999,
     stock: 22,
@@ -255,6 +265,7 @@ export const STARTER_PRODUCTS: Product[] = [
   },
   {
     id: 'f612-kurta-charcoal-men',
+    productCode: 'F612-000005',
     sku: 'F612-MN-05',
     name: 'Charcoal Silk Kurta & Gold Nehru Jacket',
     category: 'Menswear',
@@ -263,6 +274,7 @@ export const STARTER_PRODUCTS: Product[] = [
     fabric: 'Silk Cotton & Jacquard Brocade',
     care: 'Dry clean recommended',
     color: 'Charcoal Black / Antique Gold',
+    colors: ['Charcoal Black / Antique Gold'],
     price: 2299,
     mrp: 3899,
     stock: 11,
@@ -278,9 +290,9 @@ export const STARTER_PRODUCTS: Product[] = [
 
 // Admin-only starter costs (seeded strictly to /productCosts, never exposed in /products)
 export const STARTER_PRODUCT_COSTS: ProductCost[] = [
-  { productId: 'f612-anarkali-emerald', costPrice: 1020, internalNotes: 'Standard batch margin' },
-  { productId: 'f612-saree-blush', costPrice: 1150, internalNotes: 'Includes blouse piece' },
-  { productId: 'f612-lehenga-obsidian', costPrice: 1680, internalNotes: 'Semi-stitched set' },
-  { productId: 'f612-coord-champagne', costPrice: 680, internalNotes: 'Fast-moving casual set' },
-  { productId: 'f612-kurta-charcoal-men', costPrice: 1380, internalNotes: '3-piece mens festive' },
+  { productId: 'f612-anarkali-emerald', costPrice: 1020, sourcingMethod: 'own', internalNotes: 'Standard batch margin' },
+  { productId: 'f612-saree-blush', costPrice: 1150, sourcingMethod: 'own', internalNotes: 'Includes blouse piece' },
+  { productId: 'f612-lehenga-obsidian', costPrice: 1680, sourcingMethod: 'own', internalNotes: 'Semi-stitched set' },
+  { productId: 'f612-coord-champagne', costPrice: 680, sourcingMethod: 'own', internalNotes: 'Fast-moving casual set' },
+  { productId: 'f612-kurta-charcoal-men', costPrice: 1380, sourcingMethod: 'own', internalNotes: '3-piece mens festive' },
 ];

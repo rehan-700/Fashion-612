@@ -7,6 +7,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -26,21 +27,31 @@ import {
 import {
   AdminMember,
   Coupon,
+  InventoryLog,
+  InventoryLogReason,
   Order,
   OrderFinancial,
   OrderStatus,
   PartnerInvite,
   PartnerSettings,
+  PaymentStatus,
   Product,
   ProductCost,
+  ProductVariant,
+  RefundStatus,
+  ReturnStatus,
   Review,
+  SavedAddress,
+  SourcingMethod,
   StoreCategory,
   StorePublicConfig,
   StoreSiteTexts,
+  SupplierFulfilmentStatus,
   UserProfile,
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  calculateCouponDiscount,
   emailToInviteId,
   generateTrackingCode,
   isSafeImageUrl,
@@ -48,6 +59,16 @@ import {
   normalizeCategoryName,
   slugifyCategoryId,
 } from '../utils/commerce';
+import {
+  buildDefaultVariants,
+  buildVariantId,
+  computeVariantAvailable,
+  formatProductCode,
+  getPrimaryColor,
+  getProductColors,
+  planOrderInventoryTransition,
+  stripPrivateProductFields,
+} from '../utils/inventory';
 
 // -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
@@ -134,6 +155,8 @@ export async function saveStorePublicConfig(
         0,
         Math.min(100000, Number(config.freeShippingThreshold) || 0)
       ),
+      codEnabled: config.codEnabled !== false,
+      onlinePaymentsEnabled: Boolean(config.onlinePaymentsEnabled),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -307,7 +330,9 @@ export async function fetchPublicProducts(): Promise<Product[]> {
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+    return snap.docs
+      .map((d) => stripPrivateProductFields({ id: d.id, ...(d.data() as Record<string, unknown>) }))
+      .filter((p) => !p.archived);
   } catch {
     return [];
   }
@@ -318,9 +343,21 @@ export async function fetchAllProductsAdmin(): Promise<Product[]> {
   try {
     const q = query(collection(db, path), limit(200));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+    return snap.docs.map((d) =>
+      stripPrivateProductFields({ id: d.id, ...(d.data() as Record<string, unknown>) })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchProductVariants(productId: string): Promise<ProductVariant[]> {
+  try {
+    const q = query(collection(db, 'products', productId, 'variants'), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as ProductVariant);
+  } catch {
+    return [];
   }
 }
 
@@ -339,17 +376,46 @@ export async function fetchProductCostsAdmin(): Promise<Record<string, ProductCo
   }
 }
 
+export async function fetchInventoryLogsAdmin(maxRows = 120): Promise<InventoryLog[]> {
+  const path = 'inventoryLogs';
+  try {
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxRows));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryLog, 'id'>) }));
+  } catch {
+    return [];
+  }
+}
+
+function makeLogId(prefix = 'inv'): string {
+  const rand =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function'
+      ? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('')
+      : Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export interface ProductPrivatePayload {
+  costPrice: number;
+  internalNotes: string;
+  meeshoProductCode?: string;
+  sourcingMethod?: SourcingMethod;
+  supplierNotes?: string;
+}
+
 export async function saveProductAdmin(
   product: Omit<Product, 'createdAt' | 'updatedAt'>,
-  costPrice: number,
-  internalNotes: string,
-  isNew: boolean
-): Promise<void> {
+  privateData: number | ProductPrivatePayload,
+  internalNotesLegacy: string,
+  isNew: boolean,
+  actorUid = 'admin'
+): Promise<{ productCode: string }> {
   const path = `products/${product.id}`;
   const cleanMrp = Math.max(product.price, product.mrp);
-  const rawGallery = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
-    ? product.imageUrls
-    : [product.imageUrl];
+  const rawGallery =
+    Array.isArray(product.imageUrls) && product.imageUrls.length > 0
+      ? product.imageUrls
+      : [product.imageUrl];
   const validGallery = rawGallery
     .map((u) => (u || '').trim())
     .filter((u) => isSafeImageUrl(u))
@@ -360,57 +426,280 @@ export async function saveProductAdmin(
   const safeImg = validGallery[0];
   const uploadedByAdminId =
     product.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1';
-  const basePayload: Record<string, unknown> = {
-    id: product.id,
-    sku: product.sku.trim().slice(0, 32),
-    name: product.name.trim().slice(0, 120),
-    category: product.category,
-    description: product.description.trim().slice(0, 1500),
-    fabric: (product.fabric || '').trim().slice(0, 120),
-    care: (product.care || '').trim().slice(0, 200),
-    color: (product.color || '').trim().slice(0, 60),
-    badge: (product.badge || '').trim().slice(0, 32),
-    price: Math.max(1, Math.round(Number(product.price))),
-    mrp: Math.max(1, Math.round(Number(cleanMrp))),
-    stock: Math.max(0, Math.round(Number(product.stock))),
-    sizes: product.sizes.length > 0 ? product.sizes.slice(0, 10) : ['Free Size'],
-    imageUrl: safeImg,
-    imageUrls: validGallery,
-    uploadedByAdminId,
-    uploadedByName: (product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')).trim().slice(0, 80),
-    uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
-    featured: Boolean(product.featured),
-    active: Boolean(product.active),
-    ratingAvg: Number(product.ratingAvg ?? 0),
-    ratingCount: Number(product.ratingCount ?? 0),
-    updatedAt: serverTimestamp(),
-  };
+
+  const cleanSizes = product.sizes.length > 0 ? product.sizes.slice(0, 10) : ['Free Size'];
+  const cleanColors = getProductColors(product).slice(0, 12);
+  const normalizedVariants: ProductVariant[] = (
+    Array.isArray(product.variants) && product.variants.length > 0
+      ? product.variants
+      : buildDefaultVariants(cleanSizes, cleanColors, product.stock)
+  )
+    .slice(0, 60)
+    .map((v) => ({
+      variantId: buildVariantId(v.size, v.color),
+      size: v.size.trim().slice(0, 32),
+      color: v.color.trim().slice(0, 60),
+      physicalStock: Math.max(0, Math.round(Number(v.physicalStock) || 0)),
+      reservedStock: Math.max(0, Math.round(Number(v.reservedStock) || 0)),
+      manualOutOfStock: Boolean(v.manualOutOfStock),
+      lowStockThreshold: Math.max(0, Math.round(Number(v.lowStockThreshold ?? 5))),
+    }));
+
+  const aggregateAvailable = product.manualOutOfStock || product.archived
+    ? 0
+    : normalizedVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
+  const aggregateReserved = normalizedVariants.reduce((sum, v) => sum + v.reservedStock, 0);
+
+  const priv: ProductPrivatePayload =
+    typeof privateData === 'number'
+      ? { costPrice: privateData, internalNotes: internalNotesLegacy, sourcingMethod: 'own' }
+      : privateData;
 
   try {
-    const prodRef = doc(db, 'products', product.id);
-    if (isNew) {
-      await setDoc(prodRef, { ...basePayload, createdAt: serverTimestamp() });
-    } else {
-      const existingSnap = await getDoc(prodRef);
-      if (existingSnap.exists()) {
-        await updateDoc(prodRef, basePayload);
+    let assignedCode = product.productCode || '';
+
+    await runTransaction(db, async (tx) => {
+      const prodRef = doc(db, 'products', product.id);
+      const existingSnap = await tx.get(prodRef);
+
+      if (existingSnap.exists() && existingSnap.data()?.productCode) {
+        // Permanent immutable code: NEVER change once minted
+        assignedCode = String(existingSnap.data().productCode);
       } else {
-        await setDoc(prodRef, { ...basePayload, createdAt: serverTimestamp() });
+        const counterRef = doc(db, 'counters', 'productCode');
+        const counterSnap = await tx.get(counterRef);
+        const currentSeq = counterSnap.exists()
+          ? Number(counterSnap.data()?.nextSeq || 0)
+          : 5; // reserve 1-5 for starter items
+        const nextSeq = currentSeq + 1;
+        assignedCode = formatProductCode(nextSeq);
+        tx.set(counterRef, { nextSeq, updatedAt: serverTimestamp() });
+      }
+
+      const basePayload: Record<string, unknown> = {
+        id: product.id,
+        productCode: assignedCode,
+        sku: (product.sku || assignedCode).trim().slice(0, 32),
+        name: product.name.trim().slice(0, 120),
+        category: product.category,
+        description: product.description.trim().slice(0, 1500),
+        fabric: (product.fabric || '').trim().slice(0, 120),
+        care: (product.care || '').trim().slice(0, 200),
+        color: cleanColors[0] || '',
+        colors: cleanColors,
+        badge: (product.badge || '').trim().slice(0, 32),
+        price: Math.max(1, Math.round(Number(product.price))),
+        mrp: Math.max(1, Math.round(Number(cleanMrp))),
+        stock: aggregateAvailable,
+        reservedStockTotal: aggregateReserved,
+        sizes: cleanSizes,
+        variants: normalizedVariants,
+        manualOutOfStock: Boolean(product.manualOutOfStock),
+        archived: Boolean(product.archived),
+        imageUrl: safeImg,
+        imageUrls: validGallery,
+        uploadedByAdminId,
+        uploadedByName: (
+          product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')
+        )
+          .trim()
+          .slice(0, 80),
+        uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
+        featured: Boolean(product.featured),
+        active: Boolean(product.active) && !Boolean(product.archived),
+        ratingAvg: Number(product.ratingAvg ?? 0),
+        ratingCount: Number(product.ratingCount ?? 0),
+        updatedAt: serverTimestamp(),
+      };
+
+      if (existingSnap.exists() && !isNew) {
+        tx.update(prodRef, basePayload);
+      } else {
+        tx.set(prodRef, { ...basePayload, createdAt: serverTimestamp() });
+      }
+
+      // Sync private record strictly to /productCosts/{productId} (NEVER on /products!)
+      const costRef = doc(db, 'productCosts', product.id);
+      const costPayload: Record<string, unknown> = {
+        productId: product.id,
+        costPrice: Math.max(0, Math.round(Number(priv.costPrice) || 0)),
+        internalNotes: (priv.internalNotes || '').trim().slice(0, 500),
+        sourcingMethod: priv.sourcingMethod === 'meesho' ? 'meesho' : 'own',
+        updatedAt: serverTimestamp(),
+      };
+      if (priv.meeshoProductCode !== undefined) {
+        costPayload.meeshoProductCode = priv.meeshoProductCode.trim().slice(0, 64);
+      }
+      if (priv.supplierNotes !== undefined) {
+        costPayload.supplierNotes = priv.supplierNotes.trim().slice(0, 500);
+      }
+      tx.set(costRef, costPayload);
+    });
+
+    // Write variant subcollection documents & initial inventory logs in batch
+    const batch = writeBatch(db);
+    for (const v of normalizedVariants) {
+      const vRef = doc(db, 'products', product.id, 'variants', v.variantId);
+      batch.set(vRef, {
+        variantId: v.variantId,
+        size: v.size,
+        color: v.color,
+        physicalStock: v.physicalStock,
+        reservedStock: v.reservedStock,
+        manualOutOfStock: Boolean(v.manualOutOfStock),
+        lowStockThreshold: v.lowStockThreshold ?? 5,
+        updatedAt: serverTimestamp(),
+      });
+      if (isNew) {
+        const logRef = doc(db, 'inventoryLogs', makeLogId('init'));
+        batch.set(logRef, {
+          productId: product.id,
+          productCode: assignedCode,
+          productName: product.name.trim().slice(0, 120),
+          variantId: v.variantId,
+          size: v.size,
+          color: v.color,
+          prevPhysical: 0,
+          newPhysical: v.physicalStock,
+          prevReserved: 0,
+          newReserved: v.reservedStock,
+          delta: v.physicalStock,
+          reason: 'initial_stock' satisfies InventoryLogReason,
+          note: 'Initial stock set on product creation',
+          actorUid,
+          actorRole: 'admin',
+          createdAt: serverTimestamp(),
+        });
       }
     }
+    await batch.commit();
 
-    await setDoc(doc(db, 'productCosts', product.id), {
-      productId: product.id,
-      costPrice: Math.max(0, Math.round(Number(costPrice) || 0)),
-      internalNotes: internalNotes.trim().slice(0, 500),
-      updatedAt: serverTimestamp(),
-    });
+    return { productCode: assignedCode };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
+export async function adjustVariantStockAdmin(params: {
+  product: Product;
+  variantId: string;
+  newPhysicalStock: number;
+  manualOutOfStock: boolean;
+  reason: InventoryLogReason;
+  note?: string;
+  actorUid: string;
+}): Promise<void> {
+  const path = `products/${params.product.id}/variants/${params.variantId}`;
+  const cleanPhysical = Math.max(0, Math.round(Number(params.newPhysicalStock) || 0));
+  try {
+    await runTransaction(db, async (tx) => {
+      const prodRef = doc(db, 'products', params.product.id);
+      const varRef = doc(db, 'products', params.product.id, 'variants', params.variantId);
+      const [prodSnap, varSnap] = await Promise.all([tx.get(prodRef), tx.get(varRef)]);
+      if (!prodSnap.exists()) throw new Error('Product not found.');
+
+      const prodData = prodSnap.data() as Product;
+      const existingVariants: ProductVariant[] =
+        Array.isArray(prodData.variants) && prodData.variants.length > 0
+          ? [...prodData.variants]
+          : buildDefaultVariants(prodData.sizes || ['Free Size'], getProductColors(prodData), prodData.stock);
+
+      const idx = existingVariants.findIndex((v) => v.variantId === params.variantId);
+      const currentVar: ProductVariant = varSnap.exists()
+        ? (varSnap.data() as ProductVariant)
+        : idx >= 0
+        ? existingVariants[idx]
+        : {
+            variantId: params.variantId,
+            size: params.product.sizes[0] || 'Free Size',
+            color: getPrimaryColor(params.product),
+            physicalStock: 0,
+            reservedStock: 0,
+            manualOutOfStock: false,
+          };
+
+      const prevPhysical = currentVar.physicalStock;
+      const nextVar: ProductVariant = {
+        ...currentVar,
+        physicalStock: cleanPhysical,
+        reservedStock: Math.min(currentVar.reservedStock, cleanPhysical),
+        manualOutOfStock: params.manualOutOfStock,
+      };
+      if (idx >= 0) existingVariants[idx] = nextVar;
+      else existingVariants.push(nextVar);
+
+      const aggregateAvailable = prodData.manualOutOfStock || prodData.archived
+        ? 0
+        : existingVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
+      const aggregateReserved = existingVariants.reduce((sum, v) => sum + v.reservedStock, 0);
+
+      tx.set(varRef, { ...nextVar, updatedAt: serverTimestamp() });
+      tx.update(prodRef, {
+        variants: existingVariants,
+        stock: aggregateAvailable,
+        reservedStockTotal: aggregateReserved,
+        updatedAt: serverTimestamp(),
+      });
+
+      const logRef = doc(db, 'inventoryLogs', makeLogId('adj'));
+      tx.set(logRef, {
+        productId: params.product.id,
+        productCode: prodData.productCode || '',
+        productName: prodData.name.slice(0, 120),
+        variantId: nextVar.variantId,
+        size: nextVar.size,
+        color: nextVar.color,
+        prevPhysical,
+        newPhysical: cleanPhysical,
+        prevReserved: currentVar.reservedStock,
+        newReserved: nextVar.reservedStock,
+        delta: cleanPhysical - prevPhysical,
+        reason: params.reason,
+        note: (params.note || '').slice(0, 300),
+        actorUid: params.actorUid,
+        actorRole: 'admin',
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleProductOOSAdmin(
+  productId: string,
+  manualOutOfStock: boolean,
+  archived = false
+): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const prodRef = doc(db, 'products', productId);
+      const snap = await tx.get(prodRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Product;
+      const variants = Array.isArray(data.variants) ? data.variants : [];
+      const nextStock = manualOutOfStock || archived
+        ? 0
+        : variants.length > 0
+        ? variants.reduce((s, v) => s + computeVariantAvailable(v), 0)
+        : Math.max(0, data.stock);
+      tx.update(prodRef, {
+        manualOutOfStock,
+        archived,
+        ...(archived ? { active: false } : {}),
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteProductAdmin(productId: string): Promise<void> {
+  // Note: deleting a product never resets or decrements /counters/productCode
+  // so permanent Fashion 612 product codes are never reused.
   const path = `products/${productId}`;
   try {
     const batch = writeBatch(db);
@@ -593,6 +882,52 @@ export async function fetchWishlistIds(uid: string): Promise<string[]> {
   }
 }
 
+export async function fetchSavedAddresses(uid: string): Promise<SavedAddress[]> {
+  try {
+    const q = query(collection(db, 'users', uid, 'addresses'), limit(20));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SavedAddress, 'id'>) }))
+      .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomerAddress(
+  uid: string,
+  addr: Omit<SavedAddress, 'updatedAt'>
+): Promise<void> {
+  const path = `users/${uid}/addresses/${addr.id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'addresses', addr.id), {
+      id: addr.id,
+      label: addr.label.trim().slice(0, 40) || 'Home',
+      recipientName: addr.recipientName.trim().slice(0, 100),
+      phone: addr.phone.trim().slice(0, 20),
+      houseBuilding: addr.houseBuilding.trim().slice(0, 160),
+      streetLocality: addr.streetLocality.trim().slice(0, 160),
+      city: addr.city.trim().slice(0, 80),
+      state: addr.state.trim().slice(0, 80),
+      pincode: addr.pincode.trim().slice(0, 6),
+      country: (addr.country || 'India').trim().slice(0, 60),
+      isDefault: Boolean(addr.isDefault),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCustomerAddress(uid: string, addressId: string): Promise<void> {
+  const path = `users/${uid}/addresses/${addressId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'addresses', addressId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function toggleWishlistDoc(
   uid: string,
   productId: string,
@@ -617,7 +952,16 @@ export async function toggleWishlistDoc(
 export async function createCustomerOrder(
   orderData: Omit<Order, 'id' | 'status' | 'courierName' | 'createdAt' | 'updatedAt'>,
   existingTrackingCodes: Iterable<string> = []
-): Promise<{ orderId: string; trackingId: string; assignedAdmins: string[] }> {
+): Promise<{
+  orderId: string;
+  trackingId: string;
+  assignedAdmins: string[];
+  stockReserved: boolean;
+  subtotal: number;
+  discount: number;
+  shippingFee: number;
+  total: number;
+}> {
   let randPart = '';
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
     const bytes = new Uint8Array(6);
@@ -633,69 +977,208 @@ export async function createCustomerOrder(
     ? candidateTracking
     : generateTrackingCode(existingTrackingCodes);
 
-  const sanitizedItems = orderData.items.slice(0, 30).map((item) => {
-    const clean: Record<string, unknown> = {
-      productId: item.productId,
-      sku: item.sku,
-      name: item.name,
-      size: item.size,
-      price: Math.round(item.price),
-      quantity: Math.round(item.quantity),
-      imageUrl: item.imageUrl.startsWith('data:') ? item.imageUrl.slice(0, 245000) : item.imageUrl.slice(0, 1000),
-    };
-    if (item.uploadedByAdminId === 'partner1' || item.uploadedByAdminId === 'partner2') {
-      clean.uploadedByAdminId = item.uploadedByAdminId;
-    }
-    if (item.uploadedByName) {
-      clean.uploadedByName = item.uploadedByName.trim().slice(0, 80);
-    }
-    if (item.uploadedByPhone) {
-      clean.uploadedByPhone = item.uploadedByPhone.trim().slice(0, 20);
-    }
-    return clean;
-  });
-
   const adminSet = new Set<string>();
-  for (const item of orderData.items) {
-    if (item.uploadedByAdminId === 'partner1' || item.uploadedByAdminId === 'partner2') {
-      adminSet.add(item.uploadedByAdminId);
-    }
-  }
-  const assignedAdmins = Array.from(adminSet).slice(0, 2);
+  const rawItems = orderData.items.slice(0, 30);
 
   try {
-    const payload: Record<string, unknown> = {
-      orderNumber: orderData.orderNumber.slice(0, 32),
-      trackingId,
-      userId: orderData.userId,
-      customerEmail: orderData.customerEmail.toLowerCase().slice(0, 160),
-      customerName: orderData.customerName.trim().slice(0, 100),
-      phone: orderData.phone.trim().slice(0, 15),
-      address: orderData.address.trim().slice(0, 300),
-      city: orderData.city.trim().slice(0, 80),
-      state: orderData.state.trim().slice(0, 80),
-      pincode: orderData.pincode.trim().slice(0, 6),
-      items: sanitizedItems,
-      ...(assignedAdmins.length > 0 ? { assignedAdmins } : {}),
-      subtotal: Math.round(orderData.subtotal),
-      shippingFee: Math.round(orderData.shippingFee),
-      discount: Math.round(orderData.discount),
-      total: Math.round(orderData.total),
-      paymentMethod: orderData.paymentMethod,
-      status: 'placed',
-      termsAccepted: Boolean(orderData.termsAccepted),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (orderData.couponCode) {
-      payload.couponCode = orderData.couponCode.trim().toUpperCase().slice(0, 24);
-    }
-    if (orderData.paymentRef) {
-      payload.paymentRef = orderData.paymentRef.trim().slice(0, 64);
-    }
-    await setDoc(doc(db, 'orders', orderId), payload);
-    return { orderId, trackingId, assignedAdmins };
+    const txResult = await runTransaction(db, async (tx) => {
+      // Load authoritative store config & optional coupon
+      const cfgSnap = await tx.get(doc(db, 'storeConfig', 'public'));
+      const cfgData = cfgSnap.exists() ? (cfgSnap.data() as Partial<StorePublicConfig>) : {};
+      const fee = typeof cfgData.shippingFee === 'number' ? cfgData.shippingFee : DEFAULT_STORE_CONFIG.shippingFee;
+      const freeThreshold =
+        typeof cfgData.freeShippingThreshold === 'number'
+          ? cfgData.freeShippingThreshold
+          : DEFAULT_STORE_CONFIG.freeShippingThreshold;
+
+      let coupon: Coupon | null = null;
+      if (orderData.couponCode) {
+        const cleanCoupon = orderData.couponCode.trim().toUpperCase();
+        const couponSnap = await tx.get(doc(db, 'coupons', cleanCoupon));
+        if (couponSnap.exists()) {
+          coupon = couponSnap.data() as Coupon;
+        }
+      }
+
+      const sanitizedItems: Array<Record<string, unknown>> = [];
+      const pendingVariantUpdates: Array<{
+        ref: ReturnType<typeof doc>;
+        nextReserved: number;
+        logPayload: Record<string, unknown>;
+      }> = [];
+
+      let authoritativeSubtotal = 0;
+      let anyVariantReserved = false;
+
+      for (const item of rawItems) {
+        const qty = Math.max(1, Math.min(20, Math.round(Number(item.quantity) || 1)));
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await tx.get(prodRef);
+
+        let unitPrice = Math.round(item.price);
+        let prodCode = item.productCode || '';
+        const chosenColor = (item.color || 'Standard').trim();
+        const variantId = item.variantId || buildVariantId(item.size, chosenColor);
+        let ownerId = item.uploadedByAdminId;
+        let ownerName = item.uploadedByName;
+        let ownerPhone = item.uploadedByPhone;
+
+        if (prodSnap.exists()) {
+          const pData = prodSnap.data() as Product;
+          if (!pData.active || pData.archived || pData.manualOutOfStock) {
+            throw new Error(`"${pData.name}" is currently unavailable or out of stock.`);
+          }
+          // Re-verify price authoritatively from Firestore
+          unitPrice = Math.round(Number(pData.price) || unitPrice);
+          prodCode = pData.productCode || prodCode;
+          ownerId = pData.uploadedByAdminId || ownerId;
+          ownerName = pData.uploadedByName || ownerName;
+          ownerPhone = pData.uploadedByPhone || ownerPhone;
+
+          // Atomically reserve variant stock if variant doc exists in subcollection
+          const varRef = doc(db, 'products', item.productId, 'variants', variantId);
+          const varSnap = await tx.get(varRef);
+          if (varSnap.exists()) {
+            const vData = varSnap.data() as ProductVariant;
+            if (vData.manualOutOfStock) {
+              throw new Error(`"${pData.name}" (${item.size}, ${chosenColor}) is marked out of stock.`);
+            }
+            const available = Math.max(0, vData.physicalStock - vData.reservedStock);
+            if (available < qty) {
+              throw new Error(
+                available === 0
+                  ? `"${pData.name}" (${item.size}) just sold out.`
+                  : `Only ${available} left for "${pData.name}" (${item.size}). Please reduce quantity.`
+              );
+            }
+            anyVariantReserved = true;
+            pendingVariantUpdates.push({
+              ref: varRef,
+              nextReserved: vData.reservedStock + qty,
+              logPayload: {
+                productId: item.productId,
+                productCode: prodCode,
+                productName: pData.name.slice(0, 120),
+                variantId,
+                size: item.size.slice(0, 32),
+                color: chosenColor.slice(0, 60),
+                prevPhysical: vData.physicalStock,
+                newPhysical: vData.physicalStock,
+                prevReserved: vData.reservedStock,
+                newReserved: vData.reservedStock + qty,
+                delta: -qty,
+                reason: 'order_placed' satisfies InventoryLogReason,
+                orderId,
+                note: `Reserved for order ${orderData.orderNumber}`,
+                actorUid: orderData.userId,
+                actorRole: 'customer',
+                createdAt: serverTimestamp(),
+              },
+            });
+          }
+        }
+
+        if (ownerId === 'partner1' || ownerId === 'partner2') {
+          adminSet.add(ownerId);
+        }
+
+        authoritativeSubtotal += unitPrice * qty;
+        const cleanItem: Record<string, unknown> = {
+          productId: item.productId,
+          ...(prodCode ? { productCode: prodCode } : {}),
+          sku: item.sku,
+          name: item.name,
+          size: item.size,
+          color: chosenColor,
+          variantId,
+          price: unitPrice,
+          quantity: qty,
+          imageUrl: item.imageUrl.startsWith('data:')
+            ? item.imageUrl.slice(0, 245000)
+            : item.imageUrl.slice(0, 1000),
+        };
+        if (ownerId === 'partner1' || ownerId === 'partner2') {
+          cleanItem.uploadedByAdminId = ownerId;
+        }
+        if (ownerName) cleanItem.uploadedByName = ownerName.trim().slice(0, 80);
+        if (ownerPhone) cleanItem.uploadedByPhone = ownerPhone.trim().slice(0, 20);
+        sanitizedItems.push(cleanItem);
+      }
+
+      const authDiscount = calculateCouponDiscount(authoritativeSubtotal, coupon);
+      const afterDiscount = Math.max(0, authoritativeSubtotal - authDiscount);
+      const authShipping = afterDiscount >= freeThreshold ? 0 : fee;
+      const authTotal = afterDiscount + authShipping;
+      const assignedAdmins = Array.from(adminSet).slice(0, 2);
+
+      // Apply variant reservations atomically
+      for (const upd of pendingVariantUpdates) {
+        tx.update(upd.ref, {
+          reservedStock: upd.nextReserved,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'inventoryLogs', makeLogId('ord')), upd.logPayload);
+      }
+
+      const payload: Record<string, unknown> = {
+        orderNumber: orderData.orderNumber.slice(0, 32),
+        trackingId,
+        userId: orderData.userId,
+        customerEmail: orderData.customerEmail.toLowerCase().slice(0, 160),
+        customerName: orderData.customerName.trim().slice(0, 100),
+        phone: orderData.phone.trim().slice(0, 15),
+        address: orderData.address.trim().slice(0, 300),
+        ...(orderData.houseBuilding ? { houseBuilding: orderData.houseBuilding.trim().slice(0, 160) } : {}),
+        ...(orderData.streetLocality ? { streetLocality: orderData.streetLocality.trim().slice(0, 160) } : {}),
+        city: orderData.city.trim().slice(0, 80),
+        state: orderData.state.trim().slice(0, 80),
+        pincode: orderData.pincode.trim().slice(0, 6),
+        country: (orderData.country || 'India').trim().slice(0, 60),
+        ...(orderData.billingAddress ? { billingAddress: orderData.billingAddress.trim().slice(0, 300) } : {}),
+        items: sanitizedItems,
+        ...(assignedAdmins.length > 0 ? { assignedAdmins } : {}),
+        subtotal: Math.round(authoritativeSubtotal),
+        shippingFee: Math.round(authShipping),
+        discount: Math.round(authDiscount),
+        total: Math.round(authTotal),
+        paymentMethod: orderData.paymentMethod,
+        paymentStatus: orderData.paymentMethod === 'COD' ? 'cod_pending' : 'pending',
+        status: 'placed',
+        returnStatus: 'none',
+        refundStatus: 'none',
+        stockReserved: anyVariantReserved,
+        stockDeducted: false,
+        ...(orderData.idempotencyKey ? { idempotencyKey: orderData.idempotencyKey.slice(0, 64) } : {}),
+        termsAccepted: Boolean(orderData.termsAccepted),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (coupon && authDiscount > 0) {
+        payload.couponCode = coupon.code;
+      }
+      if (orderData.paymentRef) {
+        payload.paymentRef = orderData.paymentRef.trim().slice(0, 64);
+      }
+
+      tx.set(doc(db, 'orders', orderId), payload);
+
+      return {
+        orderId,
+        trackingId,
+        assignedAdmins,
+        stockReserved: anyVariantReserved,
+        subtotal: Math.round(authoritativeSubtotal),
+        discount: Math.round(authDiscount),
+        shippingFee: Math.round(authShipping),
+        total: Math.round(authTotal),
+      };
+    });
+
+    return txResult;
   } catch (error) {
+    if (error instanceof Error && (error.message.includes('stock') || error.message.includes('sold out') || error.message.includes('unavailable'))) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -729,6 +1212,19 @@ export async function cancelCustomerOrder(orderId: string): Promise<void> {
   }
 }
 
+export async function requestOrderReturn(orderId: string, reason: string): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), {
+      returnStatus: 'requested' satisfies ReturnStatus,
+      returnReason: reason.trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function fetchAllOrdersAdmin(): Promise<Order[]> {
   const path = 'orders';
   try {
@@ -748,21 +1244,188 @@ export async function updateOrderAdmin(
     status: OrderStatus;
     courierName?: string;
     trackingId?: string;
-  }
+    paymentStatus?: PaymentStatus;
+    returnStatus?: ReturnStatus;
+    refundStatus?: RefundStatus;
+  },
+  actorUid = 'admin'
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
-    const payload: Record<string, unknown> = {
-      status: updates.status,
-      updatedAt: serverTimestamp(),
-    };
-    if (updates.courierName !== undefined) {
-      payload.courierName = updates.courierName.trim().slice(0, 60);
-    }
-    if (updates.trackingId !== undefined) {
-      payload.trackingId = updates.trackingId.trim().slice(0, 64);
-    }
-    await updateDoc(doc(db, 'orders', orderId), payload);
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) throw new Error('Order not found.');
+      const existingOrder = { id: orderId, ...(orderSnap.data() as Omit<Order, 'id'>) };
+
+      const plan = planOrderInventoryTransition(existingOrder, updates.status);
+
+      if (plan.action !== 'none') {
+        for (const item of existingOrder.items || []) {
+          const vId = item.variantId || buildVariantId(item.size, item.color || 'Standard');
+          const varRef = doc(db, 'products', item.productId, 'variants', vId);
+          const prodRef = doc(db, 'products', item.productId);
+          const [varSnap, prodSnap] = await Promise.all([tx.get(varRef), tx.get(prodRef)]);
+          if (!varSnap.exists()) continue;
+
+          const vData = varSnap.data() as ProductVariant;
+          const prevPhys = vData.physicalStock;
+          const prevRes = vData.reservedStock;
+          const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+
+          const nextPhys = plan.action === 'deduct_shipped' ? Math.max(0, prevPhys - qty) : prevPhys;
+          const nextRes = Math.max(0, prevRes - qty);
+
+          tx.update(varRef, {
+            physicalStock: nextPhys,
+            reservedStock: nextRes,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (prodSnap.exists()) {
+            const pData = prodSnap.data() as Product;
+            const list = Array.isArray(pData.variants) ? [...pData.variants] : [];
+            const vIdx = list.findIndex((x) => x.variantId === vId);
+            if (vIdx >= 0) {
+              list[vIdx] = { ...list[vIdx], physicalStock: nextPhys, reservedStock: nextRes };
+              const nextStock = pData.manualOutOfStock || pData.archived
+                ? 0
+                : list.reduce((s, x) => s + computeVariantAvailable(x), 0);
+              const nextResTotal = list.reduce((s, x) => s + x.reservedStock, 0);
+              tx.update(prodRef, {
+                variants: list,
+                stock: nextStock,
+                reservedStockTotal: nextResTotal,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          tx.set(doc(db, 'inventoryLogs', makeLogId('st')), {
+            productId: item.productId,
+            productCode: item.productCode || '',
+            productName: item.name.slice(0, 120),
+            variantId: vId,
+            size: item.size.slice(0, 32),
+            color: (item.color || 'Standard').slice(0, 60),
+            prevPhysical: prevPhys,
+            newPhysical: nextPhys,
+            prevReserved: prevRes,
+            newReserved: nextRes,
+            delta: plan.action === 'deduct_shipped' ? -qty : qty,
+            reason: (plan.action === 'deduct_shipped' ? 'order_shipped' : 'order_cancelled') satisfies InventoryLogReason,
+            orderId,
+            note: `Order ${existingOrder.orderNumber} -> ${updates.status}`,
+            actorUid,
+            actorRole: 'admin',
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        status: updates.status,
+        stockReserved: plan.nextStockReserved,
+        stockDeducted: plan.nextStockDeducted,
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.courierName !== undefined) {
+        payload.courierName = updates.courierName.trim().slice(0, 60);
+      }
+      if (updates.trackingId !== undefined) {
+        payload.trackingId = updates.trackingId.trim().slice(0, 64);
+      }
+      if (updates.paymentStatus !== undefined) {
+        payload.paymentStatus = updates.paymentStatus;
+      }
+      if (updates.returnStatus !== undefined) {
+        payload.returnStatus = updates.returnStatus;
+      }
+      if (updates.refundStatus !== undefined) {
+        payload.refundStatus = updates.refundStatus;
+      }
+
+      tx.update(orderRef, payload);
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function approveReturnRestockAdmin(
+  orderId: string,
+  actorUid: string
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) throw new Error('Order not found.');
+      const existingOrder = { id: orderId, ...(orderSnap.data() as Omit<Order, 'id'>) };
+      if (existingOrder.returnStatus === 'restocked') return;
+
+      for (const item of existingOrder.items || []) {
+        const vId = item.variantId || buildVariantId(item.size, item.color || 'Standard');
+        const varRef = doc(db, 'products', item.productId, 'variants', vId);
+        const prodRef = doc(db, 'products', item.productId);
+        const [varSnap, prodSnap] = await Promise.all([tx.get(varRef), tx.get(prodRef)]);
+        if (!varSnap.exists()) continue;
+
+        const vData = varSnap.data() as ProductVariant;
+        const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+        const nextPhys = vData.physicalStock + qty;
+
+        tx.update(varRef, {
+          physicalStock: nextPhys,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (prodSnap.exists()) {
+          const pData = prodSnap.data() as Product;
+          const list = Array.isArray(pData.variants) ? [...pData.variants] : [];
+          const vIdx = list.findIndex((x) => x.variantId === vId);
+          if (vIdx >= 0) {
+            list[vIdx] = { ...list[vIdx], physicalStock: nextPhys };
+            const nextStock = pData.manualOutOfStock || pData.archived
+              ? 0
+              : list.reduce((s, x) => s + computeVariantAvailable(x), 0);
+            tx.update(prodRef, {
+              variants: list,
+              stock: nextStock,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        tx.set(doc(db, 'inventoryLogs', makeLogId('ret')), {
+          productId: item.productId,
+          productCode: item.productCode || '',
+          productName: item.name.slice(0, 120),
+          variantId: vId,
+          size: item.size.slice(0, 32),
+          color: (item.color || 'Standard').slice(0, 60),
+          prevPhysical: vData.physicalStock,
+          newPhysical: nextPhys,
+          prevReserved: vData.reservedStock,
+          newReserved: vData.reservedStock,
+          delta: qty,
+          reason: 'return_restocked' satisfies InventoryLogReason,
+          orderId,
+          note: `Return inspected & restocked for ${existingOrder.orderNumber}`,
+          actorUid,
+          actorRole: 'admin',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(orderRef, {
+        status: 'returned',
+        returnStatus: 'restocked' satisfies ReturnStatus,
+        refundStatus: 'processed' satisfies RefundStatus,
+        updatedAt: serverTimestamp(),
+      });
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -787,7 +1450,8 @@ export async function saveOrderFinancialAdmin(
   orderId: string,
   costTotal: number,
   netProfit: number,
-  internalNote: string
+  internalNote: string,
+  supplierFulfilmentStatus?: SupplierFulfilmentStatus
 ): Promise<void> {
   const path = `orderFinancials/${orderId}`;
   try {
@@ -796,6 +1460,7 @@ export async function saveOrderFinancialAdmin(
       costTotal: Math.max(0, Math.round(costTotal)),
       netProfit: Math.round(netProfit),
       internalNote: internalNote.trim().slice(0, 400),
+      ...(supplierFulfilmentStatus ? { supplierFulfilmentStatus } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -242,7 +242,8 @@ export function buildWhatsAppOrderUrl(
     ``,
     `Items:`,
     ...order.items.map(
-      (i) => `- ${i.name} (Size: ${i.size}) x${i.quantity} = ${formatINR(i.price * i.quantity)}`
+      (i) =>
+        `- ${i.name} (${i.size}${i.color ? `, ${i.color}` : ''}) x${i.quantity} = ${formatINR(i.price * i.quantity)}`
     ),
     ``,
     `Total: ${formatINR(order.total)}`,
@@ -270,11 +271,14 @@ export function buildWhatsAppStatusUrl(
   const full = cleaned.length === 10 ? `91${cleaned}` : cleaned;
   const trackingPart = order.trackingId ? ` (Tracking Code: ${order.trackingId})` : '';
   const statusLabels: Record<Order['status'], string> = {
-    placed: `received and is awaiting confirmation${trackingPart}`,
+    placed: `received and is pending confirmation${trackingPart}`,
+    pending: `received and is pending confirmation${trackingPart}`,
     confirmed: `confirmed and is being prepared for dispatch${trackingPart}`,
+    processing: `currently being processed and packed${trackingPart}`,
     shipped: `shipped${order.courierName ? ` via ${order.courierName}` : ''}${order.trackingId ? ` (Tracking / AWB: ${order.trackingId})` : ''}`,
     delivered: `delivered${trackingPart}. Thank you for shopping with Fashion 612!`,
     cancelled: 'cancelled as requested',
+    returned: 'marked as returned. Our team will contact you after inspection regarding refund or restock status',
   };
   const msg = `Hi ${order.customerName}, your Fashion 612 order *${order.orderNumber}* has been ${statusLabels[order.status]}.`;
   return `https://wa.me/${full}?text=${encodeURIComponent(msg)}`;
@@ -323,3 +327,33 @@ export function resolveCategoryNames(
   productCategories.forEach(push);
   return result;
 }
+
+export function formatFriendlyError(error: unknown, fallback = 'Something went wrong. Please check your inputs and try again.'): string {
+  if (!error) return fallback;
+  const raw = error instanceof Error ? error.message : String(error);
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  // Never expose raw FirestoreErrorInfo JSON or internal authInfo to the UI
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string; path?: string };
+      const msg = (parsed.error || '').toLowerCase();
+      if (msg.includes('missing or insufficient permissions')) {
+        if (parsed.path?.startsWith('products/')) {
+          return 'Could not save product. Please verify all fields are within allowed limits (Selling Price ₹1–₹5,00,000, MRP ₹1–₹10,00,000, Cost ₹0–₹5,00,000, Name/SKU 2+ chars) and that you are signed in as an admin.';
+        }
+        if (parsed.path?.startsWith('categories/')) {
+          return 'Could not save category. Ensure the name is 2–40 characters and you are signed in as an admin.';
+        }
+        return 'Permission denied. Please confirm you are signed in with an authorized admin account and all fields are valid.';
+      }
+      if (parsed.error) return parsed.error;
+    } catch {
+      return fallback;
+    }
+  }
+
+  return trimmed.slice(0, 260);
+}
+

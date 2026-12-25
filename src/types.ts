@@ -11,15 +11,67 @@ export interface StoreCategory {
 
 export type OrderStatus =
   | 'placed'
+  | 'pending'
   | 'confirmed'
+  | 'processing'
   | 'shipped'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  | 'returned';
 
-export type PaymentMethod = 'COD' | 'UPI';
+export type PaymentMethod = 'COD' | 'UPI' | 'RAZORPAY';
+
+export type PaymentStatus =
+  | 'cod_pending'
+  | 'pending'
+  | 'paid'
+  | 'failed'
+  | 'refunded';
+
+export type ReturnStatus =
+  | 'none'
+  | 'requested'
+  | 'approved'
+  | 'rejected'
+  | 'restocked';
+
+export type RefundStatus = 'none' | 'pending' | 'processed';
+
+export type SourcingMethod = 'own' | 'meesho';
+
+export type SupplierFulfilmentStatus =
+  | 'not_applicable'
+  | 'pending_order'
+  | 'ordered_from_supplier'
+  | 'packed'
+  | 'dispatched'
+  | 'delivered';
+
+export type InventoryLogReason =
+  | 'initial_stock'
+  | 'order_placed'
+  | 'order_shipped'
+  | 'order_cancelled'
+  | 'return_restocked'
+  | 'admin_adjust'
+  | 'manual_oos'
+  | 'restock';
+
+export interface ProductVariant {
+  variantId: string;
+  size: string;
+  color: string;
+  physicalStock: number;
+  reservedStock: number;
+  manualOutOfStock?: boolean;
+  lowStockThreshold?: number;
+  updatedAt?: unknown;
+}
 
 export interface Product {
   id: string;
+  /** Permanent, sequential, immutable public Fashion 612 code (e.g. F612-000001). */
+  productCode?: string;
   sku: string;
   name: string;
   category: ProductCategory;
@@ -27,10 +79,16 @@ export interface Product {
   fabric?: string;
   care?: string;
   color?: string;
+  colors?: string[];
   price: number;
   mrp: number;
+  /** Aggregate available stock mirrored for quick storefront reads. */
   stock: number;
+  reservedStockTotal?: number;
   sizes: string[];
+  variants?: ProductVariant[];
+  manualOutOfStock?: boolean;
+  archived?: boolean;
   imageUrl: string;
   imageUrls?: string[];
   uploadedByAdminId?: 'partner1' | 'partner2';
@@ -45,11 +103,37 @@ export interface Product {
   updatedAt?: unknown;
 }
 
+/** Strictly admin-only private product record stored under /productCosts/{productId}. */
 export interface ProductCost {
   productId: string;
   costPrice: number;
   internalNotes?: string;
+  /** Private Meesho product code — NEVER stored on /products or exposed to customers. */
+  meeshoProductCode?: string;
+  sourcingMethod?: SourcingMethod;
+  supplierNotes?: string;
   updatedAt?: unknown;
+}
+
+export interface InventoryLog {
+  id: string;
+  productId: string;
+  productCode?: string;
+  productName: string;
+  variantId: string;
+  size: string;
+  color: string;
+  prevPhysical: number;
+  newPhysical: number;
+  prevReserved: number;
+  newReserved: number;
+  delta: number;
+  reason: InventoryLogReason;
+  orderId?: string;
+  note?: string;
+  actorUid: string;
+  actorRole: 'customer' | 'admin';
+  createdAt?: unknown;
 }
 
 export interface Review {
@@ -62,12 +146,30 @@ export interface Review {
   createdAt?: unknown;
 }
 
+export interface SavedAddress {
+  id: string;
+  label: string;
+  recipientName: string;
+  phone: string;
+  houseBuilding: string;
+  streetLocality: string;
+  city: string;
+  state: string;
+  pincode: string;
+  country: string;
+  isDefault?: boolean;
+  updatedAt?: unknown;
+}
+
 export interface CartItem {
   productId: string;
+  productCode?: string;
   sku: string;
   name: string;
   category: ProductCategory;
   size: string;
+  color?: string;
+  variantId?: string;
   price: number;
   mrp: number;
   quantity: number;
@@ -79,9 +181,12 @@ export interface CartItem {
 
 export interface OrderItem {
   productId: string;
+  productCode?: string;
   sku: string;
   name: string;
   size: string;
+  color?: string;
+  variantId?: string;
   price: number;
   quantity: number;
   imageUrl: string;
@@ -98,9 +203,13 @@ export interface Order {
   customerName: string;
   phone: string;
   address: string;
+  houseBuilding?: string;
+  streetLocality?: string;
   city: string;
   state: string;
   pincode: string;
+  country?: string;
+  billingAddress?: string;
   items: OrderItem[];
   assignedAdmins?: string[];
   subtotal: number;
@@ -109,8 +218,15 @@ export interface Order {
   couponCode?: string;
   total: number;
   paymentMethod: PaymentMethod;
+  paymentStatus?: PaymentStatus;
   paymentRef?: string;
   status: OrderStatus;
+  returnStatus?: ReturnStatus;
+  returnReason?: string;
+  refundStatus?: RefundStatus;
+  stockReserved?: boolean;
+  stockDeducted?: boolean;
+  idempotencyKey?: string;
   courierName?: string;
   trackingId?: string;
   termsAccepted?: boolean;
@@ -118,11 +234,13 @@ export interface Order {
   updatedAt?: unknown;
 }
 
+/** Admin-only private order financial & supplier fulfilment metadata (/orderFinancials/{orderId}). */
 export interface OrderFinancial {
   orderId: string;
   costTotal: number;
   netProfit: number;
   internalNote?: string;
+  supplierFulfilmentStatus?: SupplierFulfilmentStatus;
   updatedAt?: unknown;
 }
 
@@ -165,6 +283,9 @@ export interface StorePublicConfig {
   announcement?: string;
   shippingFee: number;
   freeShippingThreshold: number;
+  codEnabled?: boolean;
+  /** Keep false until a real server-verified Razorpay integration is configured. */
+  onlinePaymentsEnabled?: boolean;
   updatedAt?: unknown;
 }
 
@@ -228,4 +349,13 @@ export interface PartnerInvite {
   createdAt?: unknown;
 }
 
-export type AppView = 'store' | 'login' | 'account' | 'admin' | 'track';
+export type LegalPageId =
+  | 'about'
+  | 'contact'
+  | 'privacy'
+  | 'terms'
+  | 'shipping'
+  | 'returns'
+  | 'cancellation';
+
+export type AppView = 'store' | 'login' | 'account' | 'admin' | 'track' | 'legal';

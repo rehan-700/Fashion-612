@@ -8,6 +8,7 @@ import {
   Package,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Truck,
   User as UserIcon,
   X,
@@ -32,6 +33,7 @@ import {
 import {
   AppView,
   CartItem,
+  LegalPageId,
   Product,
   ProductCategory,
   StoreCategory,
@@ -51,6 +53,14 @@ import {
   toggleWishlistDoc,
 } from './services/store';
 import { isValidIndianPincode, resolveCategoryNames } from './utils/commerce';
+import {
+  buildVariantId,
+  filterAndSortCatalog,
+  getCartItemKey,
+  getPrimaryColor,
+  getProductColors,
+  getVariantAvailableStock,
+} from './utils/inventory';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -61,6 +71,7 @@ import { LoginView } from './components/LoginView';
 import { AccountView } from './components/AccountView';
 import { AdminView } from './components/AdminView';
 import { AuthOnboardingGate } from './components/AuthOnboardingGate';
+import { LegalPageView } from './components/LegalPageView';
 
 const CART_STORAGE_KEY = 'fashion612_cart_v1';
 const WISHLIST_STORAGE_KEY = 'fashion612_wishlist_v1';
@@ -83,6 +94,7 @@ function readStoredJson<T>(key: string, fallback: T): T {
 
 function FashionStoreApp() {
   const [view, setView] = useState<AppView>('store');
+  const [legalPage, setLegalPage] = useState<LegalPageId>('about');
   const [accountInitialTab, setAccountInitialTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [redirectAuthError, setRedirectAuthError] = useState('');
@@ -99,8 +111,14 @@ function FashionStoreApp() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<ProductCategory | 'All'>('All');
+  const [collectionTag, setCollectionTag] = useState<'all' | 'new' | 'sale' | 'bestsellers'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
+  const [sortBy, setSortBy] = useState<'featured' | 'newest' | 'price-asc' | 'price-desc' | 'popular'>('popular');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
+  const [filterSize, setFilterSize] = useState('');
+  const [filterColor, setFilterColor] = useState('');
 
   const [delivery, setDelivery] = useState<DeliveryLocation>(() =>
     readStoredJson<DeliveryLocation>(DELIVERY_STORAGE_KEY, { city: '', pincode: '' })
@@ -409,44 +427,78 @@ function FashionStoreApp() {
     setView('store');
   };
 
-  const buildCartItem = (product: Product, size: string): CartItem => ({
-    productId: product.id,
-    sku: product.sku,
-    name: product.name,
-    category: product.category,
-    size,
-    price: product.price,
-    mrp: product.mrp,
-    quantity: 1,
-    imageUrl: product.imageUrl,
-    ...(product.uploadedByAdminId ? { uploadedByAdminId: product.uploadedByAdminId } : {}),
-    ...(product.uploadedByName ? { uploadedByName: product.uploadedByName } : {}),
-    ...(product.uploadedByPhone ? { uploadedByPhone: product.uploadedByPhone } : {}),
-  });
+  const buildCartItem = (
+    product: Product,
+    size: string,
+    color?: string,
+    quantity = 1
+  ): CartItem => {
+    const chosenColor = (color || getPrimaryColor(product)).trim();
+    const safeQty = Math.max(1, Math.min(20, Math.round(quantity)));
+    return {
+      productId: product.id,
+      ...(product.productCode ? { productCode: product.productCode } : {}),
+      sku: product.sku,
+      name: product.name,
+      category: product.category,
+      size,
+      color: chosenColor,
+      variantId: buildVariantId(size, chosenColor),
+      price: product.price,
+      mrp: product.mrp,
+      quantity: safeQty,
+      imageUrl: product.imageUrl,
+      ...(product.uploadedByAdminId ? { uploadedByAdminId: product.uploadedByAdminId } : {}),
+      ...(product.uploadedByName ? { uploadedByName: product.uploadedByName } : {}),
+      ...(product.uploadedByPhone ? { uploadedByPhone: product.uploadedByPhone } : {}),
+    };
+  };
 
-  const handleAddToBag = (product: Product, size: string) => {
+  const handleAddToBag = (
+    product: Product,
+    size: string,
+    color?: string,
+    quantity = 1
+  ) => {
+    const chosenColor = (color || getPrimaryColor(product)).trim();
+    const available = getVariantAvailableStock(product, size, chosenColor);
+    if (available <= 0) {
+      showToast(`${product.name} (${size}) is currently out of stock`);
+      return;
+    }
+    const targetKey = getCartItemKey({ productId: product.id, size, color: chosenColor });
     setCart((prev) => {
-      const idx = prev.findIndex(
-        (item) => item.productId === product.id && item.size === size
-      );
+      const idx = prev.findIndex((item) => getCartItemKey(item) === targetKey);
       if (idx >= 0) {
+        const nextQty = Math.min(available, Math.min(20, prev[idx].quantity + quantity));
         return prev.map((item, i) =>
-          i === idx ? { ...item, quantity: Math.min(20, item.quantity + 1) } : item
+          i === idx ? { ...item, quantity: nextQty } : item
         );
       }
-      return [...prev, buildCartItem(product, size)];
+      return [...prev, buildCartItem(product, size, chosenColor, Math.min(quantity, available))];
     });
     showToast(`Added ${product.name} (${size}) to bag`);
   };
 
-  const handleBuyNow = (product: Product, size: string) => {
+  const handleBuyNow = (
+    product: Product,
+    size: string,
+    color?: string,
+    quantity = 1
+  ) => {
     if (isAdmin) {
       setSelectedProduct(null);
       setGateIntentMessage('');
       setGateDismissed(false);
       return;
     }
-    const item = buildCartItem(product, size);
+    const chosenColor = (color || getPrimaryColor(product)).trim();
+    const available = getVariantAvailableStock(product, size, chosenColor);
+    if (available <= 0) {
+      showToast(`${product.name} (${size}) is currently out of stock`);
+      return;
+    }
+    const item = buildCartItem(product, size, chosenColor, Math.min(quantity, available));
     setSelectedProduct(null);
     setDirectBuyItem(item);
     setCartInitialStep('checkout');
@@ -458,22 +510,32 @@ function FashionStoreApp() {
     setCartOpen(true);
   };
 
-  const handleUpdateQty = (productId: string, size: string, delta: number) => {
+  const handleUpdateQty = (
+    productId: string,
+    size: string,
+    delta: number,
+    color?: string
+  ) => {
+    const prod = products.find((p) => p.id === productId);
+    const chosenColor = (color || (prod ? getPrimaryColor(prod) : 'Standard')).trim();
+    const targetKey = getCartItemKey({ productId, size, color: chosenColor });
+    const maxAllowed = prod ? getVariantAvailableStock(prod, size, chosenColor) : 20;
     setCart((prev) =>
       prev
-        .map((item) =>
-          item.productId === productId && item.size === size
-            ? { ...item, quantity: item.quantity + delta }
-            : item
-        )
+        .map((item) => {
+          if (getCartItemKey(item) !== targetKey) return item;
+          const next = delta > 0 ? Math.min(maxAllowed, item.quantity + delta) : item.quantity + delta;
+          return { ...item, quantity: next };
+        })
         .filter((item) => item.quantity > 0)
     );
   };
 
-  const handleRemoveItem = (productId: string, size: string) => {
-    setCart((prev) =>
-      prev.filter((item) => !(item.productId === productId && item.size === size))
-    );
+  const handleRemoveItem = (productId: string, size: string, color?: string) => {
+    const prod = products.find((p) => p.id === productId);
+    const chosenColor = (color || (prod ? getPrimaryColor(prod) : 'Standard')).trim();
+    const targetKey = getCartItemKey({ productId, size, color: chosenColor });
+    setCart((prev) => prev.filter((item) => getCartItemKey(item) !== targetKey));
   };
 
   const handleToggleWishlist = async (productId: string) => {
@@ -545,22 +607,60 @@ function FashionStoreApp() {
   };
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = products.filter((p) => {
-      if (activeCategory !== 'All' && p.category !== activeCategory) return false;
-      if (!q) return true;
-      return (
-        (p.name || '').toLowerCase().includes(q) ||
-        (p.sku || '').toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q) ||
-        (p.fabric || '').toLowerCase().includes(q) ||
-        (p.color || '').toLowerCase().includes(q)
-      );
+    const parsedMin = minPrice.trim() ? Number(minPrice) : null;
+    const parsedMax = maxPrice.trim() ? Number(maxPrice) : null;
+    return filterAndSortCatalog(products, {
+      category: activeCategory,
+      searchQuery,
+      minPrice: parsedMin !== null && Number.isFinite(parsedMin) ? parsedMin : null,
+      maxPrice: parsedMax !== null && Number.isFinite(parsedMax) ? parsedMax : null,
+      size: filterSize,
+      color: filterColor,
+      collectionTag,
+      sortBy,
     });
-    if (sortBy === 'price-asc') return [...list].sort((a, b) => a.price - b.price);
-    if (sortBy === 'price-desc') return [...list].sort((a, b) => b.price - a.price);
-    return [...list].sort((a, b) => Number(b.featured) - Number(a.featured));
-  }, [products, activeCategory, searchQuery, sortBy]);
+  }, [products, activeCategory, searchQuery, minPrice, maxPrice, filterSize, filterColor, collectionTag, sortBy]);
+
+  const availableFilterSizes = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => (p.sizes || []).forEach((s) => set.add(s)));
+    return Array.from(set);
+  }, [products]);
+
+  const availableFilterColors = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => getProductColors(p).forEach((c) => {
+      if (c && c !== 'Standard') set.add(c);
+    }));
+    return Array.from(set).sort();
+  }, [products]);
+
+  const activeFilterCount = [
+    collectionTag !== 'all',
+    Boolean(minPrice.trim()),
+    Boolean(maxPrice.trim()),
+    Boolean(filterSize),
+    Boolean(filterColor),
+  ].filter(Boolean).length;
+
+  const clearAllFilters = () => {
+    setActiveCategory('All');
+    setCollectionTag('all');
+    setSearchQuery('');
+    setMinPrice('');
+    setMaxPrice('');
+    setFilterSize('');
+    setFilterColor('');
+    setSortBy('popular');
+  };
+
+  const relatedProducts = useMemo(() => {
+    if (!selectedProduct) return [];
+    const others = products.filter((p) => p.id !== selectedProduct.id && p.active && !p.archived);
+    const sameCat = others.filter((p) => p.category === selectedProduct.category);
+    const diffCat = others.filter((p) => p.category !== selectedProduct.category);
+    return [...sameCat, ...diffCat].slice(0, 4);
+  }, [products, selectedProduct]);
 
   const cartCount = cart.reduce((s, item) => s + item.quantity, 0);
   const firstName =
@@ -698,6 +798,22 @@ function FashionStoreApp() {
           />
         )}
 
+        {view === 'legal' && (
+          <LegalPageView
+            page={legalPage}
+            storeConfig={storeConfig}
+            siteTexts={siteTexts}
+            onSelectPage={(next) => {
+              setLegalPage(next);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onBack={() => {
+              setView('store');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
         {(view === 'account' || view === 'track') && (
           !authReady ? (
             <section className="max-w-4xl mx-auto px-4 py-14 text-center text-sm text-[#5C564E]">
@@ -726,7 +842,9 @@ function FashionStoreApp() {
               onOpenAdmin={() => setView('admin')}
               onSelectProduct={setSelectedProduct}
               onToggleWishlist={handleToggleWishlist}
-              onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
+              onQuickAdd={(p) =>
+                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+              }
               onProfileSaved={setProfile}
             />
           ) : accountInitialTab === 'wishlist' ? (
@@ -783,7 +901,9 @@ function FashionStoreApp() {
                         isWishlisted
                         onSelect={setSelectedProduct}
                         onToggleWishlist={handleToggleWishlist}
-                        onQuickAdd={(item) => handleAddToBag(item, item.sizes[0] || 'Free Size')}
+                        onQuickAdd={(item) =>
+                          handleAddToBag(item, item.sizes[0] || 'Free Size', getPrimaryColor(item))
+                        }
                       />
                     ))}
                 </div>
@@ -896,31 +1016,158 @@ function FashionStoreApp() {
               id="collection"
               className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 py-5 sm:py-8"
             >
-              <div className="flex items-end justify-between gap-3 mb-4 px-0.5 sm:px-0">
-                <div className="min-w-0">
-                  <p className="text-[11px] text-[#5C564E]">
-                    {siteTexts.collectionEyebrow} · {filteredProducts.length} styles
-                  </p>
-                  <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#111111] truncate">
-                    {activeCategory === 'All' ? siteTexts.collectionHeading : activeCategory}
-                  </h1>
+              <div className="flex flex-col gap-3 mb-4 px-0.5 sm:px-0">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] text-[#5C564E]">
+                      {siteTexts.collectionEyebrow} · {filteredProducts.length} styles
+                    </p>
+                    <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#111111]">
+                      {activeCategory === 'All' ? siteTexts.collectionHeading : activeCategory}
+                    </h1>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border rounded cursor-pointer transition-colors ${
+                        filtersOpen || activeFilterCount > 0
+                          ? 'bg-black text-white border-black'
+                          : 'bg-white text-[#111111] border-[#DCD6CC] hover:border-[#111111]'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+                    </button>
+                    <label htmlFor="sort-select" className="hidden sm:inline text-xs text-[#5C564E]">
+                      Sort
+                    </label>
+                    <select
+                      id="sort-select"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                      className="bg-white border border-[#DCD6CC] px-2.5 py-1.5 text-xs font-medium text-[#111111] rounded focus:outline-none focus:border-[#111111]"
+                    >
+                      <option value="popular">Popular</option>
+                      <option value="newest">Newest</option>
+                      <option value="featured">Featured</option>
+                      <option value="price-asc">Price: Low to High</option>
+                      <option value="price-desc">Price: High to Low</option>
+                    </select>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <label htmlFor="sort-select" className="hidden sm:inline text-xs text-[#5C564E]">
-                    Sort
-                  </label>
-                  <select
-                    id="sort-select"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                    className="bg-white border border-[#DCD6CC] px-2.5 py-1.5 text-xs font-medium text-[#111111] rounded focus:outline-none focus:border-[#111111]"
-                  >
-                    <option value="featured">Popular</option>
-                    <option value="price-asc">Price: Low to High</option>
-                    <option value="price-desc">Price: High to Low</option>
-                  </select>
+                {/* Collection Tag Filter Pills */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'All Styles' },
+                      { id: 'new', label: 'New Arrivals' },
+                      { id: 'sale', label: 'Sale' },
+                      { id: 'bestsellers', label: 'Best Sellers' },
+                    ] as const
+                  ).map((tag) => (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => setCollectionTag(tag.id)}
+                      className={`px-3 py-1 text-xs font-medium border transition-colors cursor-pointer ${
+                        collectionTag === tag.id
+                          ? 'bg-[#C9A24B] text-black border-[#C9A24B] font-semibold'
+                          : 'bg-white text-[#5C564E] border-[#E6E2DA] hover:border-[#111111] hover:text-[#111111]'
+                      }`}
+                    >
+                      {tag.label}
+                    </button>
+                  ))}
+                  {(activeFilterCount > 0 || activeCategory !== 'All' || searchQuery.trim()) && (
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="text-xs font-medium text-[#9E2A2B] hover:underline ml-1 cursor-pointer"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
                 </div>
+
+                {/* Collapsible Multi-Facet Filters Bar */}
+                {filtersOpen && (
+                  <div className="bg-white border border-[#E6E2DA] p-4 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs items-end">
+                    <div>
+                      <label htmlFor="flt-min" className="block font-medium text-[#111111] mb-1">
+                        Min Price (₹)
+                      </label>
+                      <input
+                        id="flt-min"
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={minPrice}
+                        onChange={(e) => setMinPrice(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="flt-max" className="block font-medium text-[#111111] mb-1">
+                        Max Price (₹)
+                      </label>
+                      <input
+                        id="flt-max"
+                        type="number"
+                        min={0}
+                        placeholder="10000"
+                        value={maxPrice}
+                        onChange={(e) => setMaxPrice(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="flt-size" className="block font-medium text-[#111111] mb-1">
+                        Size
+                      </label>
+                      <select
+                        id="flt-size"
+                        value={filterSize}
+                        onChange={(e) => setFilterSize(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 focus:outline-none focus:border-[#111111]"
+                      >
+                        <option value="">All Sizes</option>
+                        {availableFilterSizes.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="flt-color" className="block font-medium text-[#111111] mb-1">
+                        Colour
+                      </label>
+                      <select
+                        id="flt-color"
+                        value={filterColor}
+                        onChange={(e) => setFilterColor(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 focus:outline-none focus:border-[#111111]"
+                      >
+                        <option value="">All Colours</option>
+                        {availableFilterColors.map((col) => (
+                          <option key={col} value={col}>
+                            {col}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="col-span-2 sm:col-span-1 py-2 border border-[#111111] text-xs font-semibold text-[#111111] hover:bg-black hover:text-white transition-colors cursor-pointer"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                )}
               </div>
 
               {filteredProducts.length === 0 ? (
@@ -929,14 +1176,11 @@ function FashionStoreApp() {
                     No matching pieces found
                   </h2>
                   <p className="text-sm text-[#5C564E] mb-5">
-                    Try clearing your search or choosing another category.
+                    Try adjusting or clearing your search and filters.
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveCategory('All');
-                      setSearchQuery('');
-                    }}
+                    onClick={clearAllFilters}
                     className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
                   >
                     View All Pieces
@@ -952,7 +1196,9 @@ function FashionStoreApp() {
                       isWishlisted={wishlistIds.includes(product.id)}
                       onSelect={setSelectedProduct}
                       onToggleWishlist={handleToggleWishlist}
-                      onQuickAdd={(p) => handleAddToBag(p, p.sizes[0] || 'Free Size')}
+                      onQuickAdd={(p) =>
+                        handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+                      }
                     />
                   ))}
                 </div>
@@ -1031,6 +1277,11 @@ function FashionStoreApp() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onSelectCategory={(cat) => scrollToCatalog(cat)}
+        onOpenLegal={(page) => {
+          setLegalPage(page);
+          setView('legal');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
       />
 
       {/* Slim Mobile Bottom Navigation Bar */}
@@ -1185,10 +1436,12 @@ function FashionStoreApp() {
 
       <ProductDetailModal
         product={selectedProduct}
+        relatedProducts={relatedProducts}
         storeConfig={storeConfig}
         user={user}
         isWishlisted={selectedProduct ? wishlistIds.includes(selectedProduct.id) : false}
         onClose={() => setSelectedProduct(null)}
+        onSelectRelated={setSelectedProduct}
         onAddToBag={handleAddToBag}
         onBuyNow={handleBuyNow}
         onToggleWishlist={handleToggleWishlist}
@@ -1202,6 +1455,7 @@ function FashionStoreApp() {
       <CartDrawer
         open={cartOpen}
         items={cart}
+        products={products}
         directItem={directBuyItem}
         initialStep={cartInitialStep}
         storeConfig={storeConfig}
