@@ -73,51 +73,91 @@ import {
 // -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
 // -----------------------------------------------------------------------------
+const adminCheckInFlight = new Map<string, Promise<boolean>>();
+
 export async function checkAndClaimAdmin(user: User): Promise<boolean> {
   if (!user.emailVerified || !user.email) return false;
-  const emailLower = user.email.trim().toLowerCase();
+  const existing = adminCheckInFlight.get(user.uid);
+  if (existing) return existing;
 
-  if (emailLower === PRIMARY_ADMIN_EMAIL) {
+  const task = (async (): Promise<boolean> => {
+    const emailLower = user.email!.trim().toLowerCase();
+
+    // Ensure Firebase ID token is synced before Firestore rules evaluate request.auth
     try {
-      const adminRef = doc(db, 'admins', user.uid);
-      const snap = await getDoc(adminRef);
-      if (!snap.exists()) {
-        await setDoc(adminRef, {
-          uid: user.uid,
-          email: emailLower,
-          label: 'Founder / Partner 1',
-          createdAt: serverTimestamp(),
-        });
+      await user.getIdToken();
+    } catch {
+      // continue with existing token
+    }
+
+    if (emailLower === PRIMARY_ADMIN_EMAIL) {
+      // Primary admin is authorized by email_verified + email in firestore.rules,
+      // so never flip isAdmin to false on a transient /admins/{uid} race or write error.
+      try {
+        const adminRef = doc(db, 'admins', user.uid);
+        const snap = await getDoc(adminRef);
+        if (!snap.exists()) {
+          await setDoc(adminRef, {
+            uid: user.uid,
+            email: emailLower,
+            label: 'Founder / Partner 1',
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal: primary admin access is already guaranteed by security rules.
       }
       return true;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `admins/${user.uid}`);
     }
-  }
 
+    const attemptPartnerCheck = async (): Promise<boolean> => {
+      const adminRef = doc(db, 'admins', user.uid);
+      const snap = await getDoc(adminRef);
+      if (snap.exists()) return true;
+
+      const inviteId = emailToInviteId(emailLower);
+      const inviteRef = doc(db, 'partnerInvites', inviteId);
+      const inviteSnap = await getDoc(inviteRef);
+      if (inviteSnap.exists()) {
+        const inviteData = inviteSnap.data() as Omit<PartnerInvite, 'id'>;
+        try {
+          await setDoc(adminRef, {
+            uid: user.uid,
+            email: emailLower,
+            label: inviteData.label || 'Partner 2',
+            inviteId,
+            createdAt: serverTimestamp(),
+          });
+          return true;
+        } catch {
+          // If a concurrent tab/call already created /admins/{uid}, confirm via getDoc.
+          const confirmSnap = await getDoc(adminRef);
+          return confirmSnap.exists();
+        }
+      }
+      return false;
+    };
+
+    try {
+      return await attemptPartnerCheck();
+    } catch {
+      // Retry once after refreshing token in case Firestore auth socket lagged behind popup sign-in
+      try {
+        await user.getIdToken(true);
+        await new Promise((r) => setTimeout(r, 350));
+        return await attemptPartnerCheck();
+      } catch {
+        return false;
+      }
+    }
+  })();
+
+  adminCheckInFlight.set(user.uid, task);
   try {
-    const adminRef = doc(db, 'admins', user.uid);
-    const snap = await getDoc(adminRef);
-    if (snap.exists()) return true;
-
-    const inviteId = emailToInviteId(emailLower);
-    const inviteRef = doc(db, 'partnerInvites', inviteId);
-    const inviteSnap = await getDoc(inviteRef);
-    if (inviteSnap.exists()) {
-      const inviteData = inviteSnap.data() as Omit<PartnerInvite, 'id'>;
-      await setDoc(adminRef, {
-        uid: user.uid,
-        email: emailLower,
-        label: inviteData.label || 'Partner 2',
-        inviteId,
-        createdAt: serverTimestamp(),
-      });
-      return true;
-    }
-  } catch {
-    return false;
+    return await task;
+  } finally {
+    adminCheckInFlight.delete(user.uid);
   }
-  return false;
 }
 
 export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {

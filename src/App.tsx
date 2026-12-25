@@ -208,23 +208,27 @@ function FashionStoreApp() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        const expectedUid = nextUser.uid;
         setProfileReady(false);
         try {
-          const [adminFlag, userProf, cloudWishlist] = await Promise.all([
+          // Resolve admin role independently so a profile/wishlist read failure can never clear isAdmin.
+          const [adminRes, profRes, wishRes] = await Promise.allSettled([
             checkAndClaimAdmin(nextUser),
             fetchUserProfile(nextUser.uid),
             fetchWishlistIds(nextUser.uid),
           ]);
+          if (auth.currentUser?.uid !== expectedUid) return;
+
+          const adminFlag = adminRes.status === 'fulfilled' ? adminRes.value : false;
           setIsAdmin(adminFlag);
-          setProfile(userProf);
-          if (cloudWishlist.length > 0) {
-            setWishlistIds((prev) => Array.from(new Set([...prev, ...cloudWishlist])));
+          setProfile(profRes.status === 'fulfilled' ? profRes.value : null);
+          if (wishRes.status === 'fulfilled' && wishRes.value.length > 0) {
+            setWishlistIds((prev) => Array.from(new Set([...prev, ...wishRes.value])));
           }
-        } catch {
-          setIsAdmin(false);
-          setProfile(null);
         } finally {
-          setProfileReady(true);
+          if (auth.currentUser?.uid === expectedUid) {
+            setProfileReady(true);
+          }
         }
       } else {
         setIsAdmin(false);
@@ -365,13 +369,15 @@ function FashionStoreApp() {
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
-        // Google Sign-In succeeded. Resolve role/profile separately so transient
-        // Firestore errors can never falsely report Google Sign-In as failed.
+        // Google Sign-In succeeded. Resolve role/profile independently (deduplicated
+        // inside checkAndClaimAdmin) so transient Firestore errors can never fail login.
         try {
-          const [adminFlag, userProf] = await Promise.all([
+          const [adminRes, profRes] = await Promise.allSettled([
             checkAndClaimAdmin(result.user),
             fetchUserProfile(result.user.uid),
           ]);
+          const adminFlag = adminRes.status === 'fulfilled' ? adminRes.value : false;
+          const userProf = profRes.status === 'fulfilled' ? profRes.value : null;
           setIsAdmin(adminFlag);
           setProfile(userProf);
           setProfileReady(true);
@@ -392,7 +398,7 @@ function FashionStoreApp() {
             setView('account');
           }
         } catch {
-          // onAuthStateChanged listener will keep retrying profile load smoothly.
+          // onAuthStateChanged listener will continue resolving session state cleanly.
         }
         showToast('Signed in successfully!');
       }

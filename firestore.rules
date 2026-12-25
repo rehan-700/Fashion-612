@@ -706,7 +706,7 @@ service cloud.firestore {
             && ('inviteId' in incoming())
             && isValidId(incoming().inviteId)
             && exists(/databases/$(database)/documents/partnerInvites/$(incoming().inviteId))
-            && get(/databases/$(database)/documents/partnerInvites/$(incoming().inviteId)).data.email == request.auth.token.email
+            && get(/databases/$(database)/documents/partnerInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
           )
         );
       allow update: if false;
@@ -715,7 +715,7 @@ service cloud.firestore {
 
     match /partnerInvites/{inviteId} {
       allow get: if isValidId(inviteId) && (
-        isAdmin() || (isVerified() && resource.data.email == request.auth.token.email)
+        isAdmin() || (isVerified() && resource.data.email == request.auth.token.email.lower())
       );
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(inviteId) && isValidPartnerInvite(incoming())
