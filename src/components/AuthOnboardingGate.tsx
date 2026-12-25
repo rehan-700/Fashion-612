@@ -20,11 +20,9 @@ interface AuthOnboardingGateProps {
   profileReady: boolean;
   siteTexts: StoreSiteTexts;
   intentMessage?: string;
-  externalError?: string;
   onDismiss: () => void;
   onOpenAdmin: () => void;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
-  onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onCompleted: (updated: UserProfile) => void;
 }
@@ -50,17 +48,14 @@ export function AuthOnboardingGate({
   profileReady,
   siteTexts,
   intentMessage = '',
-  externalError = '',
   onDismiss,
   onOpenAdmin,
   onSignInGoogle,
-  onSignInRedirect,
   onSignOut,
   onCompleted,
 }: AuthOnboardingGateProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [authErrorCode, setAuthErrorCode] = useState('');
 
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
@@ -116,7 +111,7 @@ export function AuthOnboardingGate({
 
   if (!shouldShow) return null;
 
-  const displayedAuthError = authError || externalError;
+  const displayedAuthError = authError;
   const canDismiss = !user || isAdmin || !authReady;
 
   const handleSaveOnboarding = async (e: React.FormEvent) => {
@@ -307,14 +302,13 @@ export function AuthOnboardingGate({
                 type="button"
                 disabled={signingIn}
                 onClick={async () => {
+                  if (signingIn) return;
                   setAuthError('');
-                  setAuthErrorCode('');
                   setSigningIn(true);
                   try {
                     const res = await onSignInGoogle();
-                    if (!res.ok) {
-                      if (res.error) setAuthError(res.error);
-                      if (res.code) setAuthErrorCode(res.code);
+                    if (!res.ok && res.error) {
+                      setAuthError(res.error);
                     }
                   } finally {
                     setSigningIn(false);
@@ -328,27 +322,8 @@ export function AuthOnboardingGate({
                     d="M21.35 11.1H12v2.9h5.35c-.25 1.5-1.75 4.4-5.35 4.4-3.2 0-5.85-2.65-5.85-5.9s2.65-5.9 5.85-5.9c1.85 0 3.05.8 3.75 1.45l2.55-2.45C16.7 4.1 14.55 3.1 12 3.1 7.05 3.1 3 7.15 3 12.1s4.05 9 9 9c5.2 0 8.65-3.65 8.65-8.8 0-.6-.05-1.05-.15-1.5l.85.3Z"
                   />
                 </svg>
-                <span>{signingIn ? 'Opening Google...' : 'Continue with Google'}</span>
+                <span>{signingIn ? 'Signing in with Google...' : 'Continue with Google'}</span>
               </button>
-
-              {authErrorCode !== 'auth/unauthorized-domain' && (
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={async () => {
-                    setAuthError('');
-                    setSigningIn(true);
-                    try {
-                      await onSignInRedirect();
-                    } finally {
-                      setSigningIn(false);
-                    }
-                  }}
-                  className="w-full py-2.5 border border-[#E6E2DA] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  Popup blocked on phone? Use Redirect Sign-In
-                </button>
-              )}
 
               <button
                 type="button"

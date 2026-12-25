@@ -67,7 +67,6 @@ interface CartDrawerProps {
   onOpenAdmin: () => void;
   onSignOut: () => Promise<void>;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
-  onSignInRedirect: () => Promise<void>;
   onProfileSaved: (updated: UserProfile) => void;
   onOrderPlaced: (order: Order) => void;
   onViewOrders: () => void;
@@ -93,7 +92,6 @@ export function CartDrawer({
   onOpenAdmin,
   onSignOut,
   onSignInGoogle,
-  onSignInRedirect,
   onProfileSaved,
   onOrderPlaced,
   onViewOrders,
@@ -120,7 +118,6 @@ export function CartDrawer({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
   const [formError, setFormError] = useState('');
   const [authError, setAuthError] = useState('');
-  const [authErrorCode, setAuthErrorCode] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [placing, setPlacing] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
@@ -633,14 +630,13 @@ export function CartDrawer({
                   type="button"
                   disabled={signingIn}
                   onClick={async () => {
+                    if (signingIn) return;
                     setAuthError('');
-                    setAuthErrorCode('');
                     setSigningIn(true);
                     try {
                       const res = await onSignInGoogle();
-                      if (!res.ok) {
-                        if (res.error) setAuthError(res.error);
-                        if (res.code) setAuthErrorCode(res.code);
+                      if (!res.ok && res.error) {
+                        setAuthError(res.error);
                       }
                     } finally {
                       setSigningIn(false);
@@ -648,27 +644,8 @@ export function CartDrawer({
                   }}
                   className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
                 >
-                  {signingIn ? 'Opening Google sign-in...' : 'Sign Up / Continue with Google'}
+                  {signingIn ? 'Signing in with Google...' : 'Continue with Google'}
                 </button>
-
-                {authErrorCode !== 'auth/unauthorized-domain' && (
-                  <button
-                    type="button"
-                    disabled={signingIn}
-                    onClick={async () => {
-                      setAuthError('');
-                      setSigningIn(true);
-                      try {
-                        await onSignInRedirect();
-                      } finally {
-                        setSigningIn(false);
-                      }
-                    }}
-                    className="w-full py-2.5 border border-[#E6E2DA] bg-[#FAF9F6] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    Popup blocked on phone? Use Redirect Sign-In
-                  </button>
-                )}
 
                 {authError && (
                   <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 text-left leading-relaxed break-words">

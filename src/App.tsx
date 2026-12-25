@@ -15,10 +15,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
@@ -97,7 +95,6 @@ function FashionStoreApp() {
   const [legalPage, setLegalPage] = useState<LegalPageId>('about');
   const [accountInitialTab, setAccountInitialTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
-  const [redirectAuthError, setRedirectAuthError] = useState('');
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -287,55 +284,41 @@ function FashionStoreApp() {
     window.setTimeout(() => setBagToast(''), 2200);
   };
 
-  // Handle redirect sign-in result on boot (important for Android/mobile Chrome)
-  useEffect(() => {
-    getRedirectResult(auth)
-      .then((res) => {
-        if (res?.user) {
-          setRedirectAuthError('');
-          showToast('Signed in successfully!');
-        }
-      })
-      .catch((err) => {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code?: unknown }).code)
-            : '';
-        if (code === 'auth/unauthorized-domain') {
-          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-          setRedirectAuthError(
-            `Google sign-in is blocked because "${host}" is not authorized in Firebase. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
-          );
-        }
-      });
-  }, []);
-
-  const classifyAuthError = (err: unknown): { ok: false; cancelled?: boolean; error: string; code: string } => {
+  const classifyAuthError = (err: unknown): { ok: false; cancelled?: boolean; error?: string; code: string } => {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code)
         : '';
     const msg = err instanceof Error ? err.message : '';
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isInAppBrowser = /Instagram|FBAN|FBAV|WhatsApp|Line\/|Twitter|Snapchat/i.test(ua);
 
+    if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
+      return { ok: false, cancelled: true, code: 'auth/cancelled-popup-request' };
+    }
     if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
       return {
         ok: false,
         code: 'auth/unauthorized-domain',
-        error: `Google sign-in is blocked because "${host}" is not in Firebase Authorized Domains. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+        error: `Google sign-in is blocked because "${host}" is not authorized in Firebase. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
       };
     }
-    if (
-      code === 'auth/popup-closed-by-user' ||
-      code === 'auth/cancelled-popup-request' ||
-      msg.includes('popup-closed-by-user') ||
-      msg.includes('cancelled-popup-request')
-    ) {
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        code,
+        error: 'Google sign-in is currently disabled in Firebase Console. Enable Google under Authentication → Sign-in method.',
+      };
+    }
+    if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
       return {
         ok: false,
         cancelled: true,
-        code: code || 'auth/popup-closed-by-user',
-        error: 'Sign-in was cancelled. If the popup closed automatically on your phone, tap "Use Redirect Sign-In" below.',
+        code: 'auth/popup-closed-by-user',
+        error: isInAppBrowser
+          ? 'In-app browsers (WhatsApp/Instagram) block Google sign-in. Open this link in Chrome or Safari and tap Continue with Google.'
+          : 'Sign-in window was closed before finishing. Tap Continue with Google to try again.',
       };
     }
     if (
@@ -346,7 +329,9 @@ function FashionStoreApp() {
       return {
         ok: false,
         code: code || 'auth/popup-blocked',
-        error: 'Popup was blocked by your browser. Tap "Use Redirect Sign-In" below to sign in without a popup.',
+        error: isInAppBrowser
+          ? 'Please open this website in Chrome or Safari to sign in with Google.'
+          : 'Your browser blocked the Google sign-in popup. Allow popups for this site and tap Continue with Google again.',
       };
     }
     if (code === 'auth/network-request-failed') {
@@ -359,9 +344,11 @@ function FashionStoreApp() {
     return {
       ok: false,
       code,
-      error: code
-        ? `Could not complete Google sign-in (${code}). Please try "Use Redirect Sign-In" below.`
-        : 'Could not complete Google sign-in. Please allow popups or tap "Use Redirect Sign-In" below.',
+      error: isInAppBrowser
+        ? 'Please open this link in Chrome or Safari and tap Continue with Google.'
+        : code
+        ? `Could not complete Google sign-in (${code}). Please try again.`
+        : 'Could not complete Google sign-in. Please allow popups for this site and try again.',
     };
   };
 
@@ -375,50 +362,45 @@ function FashionStoreApp() {
       return { ok: false, cancelled: true };
     }
     signInInFlightRef.current = true;
-    setRedirectAuthError('');
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
-        const [adminFlag, userProf] = await Promise.all([
-          checkAndClaimAdmin(result.user),
-          fetchUserProfile(result.user.uid),
-        ]);
-        setIsAdmin(adminFlag);
-        setProfile(userProf);
-        setProfileReady(true);
-        const incomplete =
-          !userProf?.phone ||
-          !userProf?.address ||
-          !userProf?.pincode ||
-          !userProf?.termsAccepted;
-        if (adminFlag) {
-          setGateDismissed(true);
-          setGateIntentMessage('');
-          setCartOpen(false);
-          setDirectBuyItem(null);
-          setSelectedProduct(null);
-          setView('admin');
-        } else if (view === 'login') {
-          setAccountInitialTab(incomplete ? 'profile' : 'orders');
-          setView('account');
+        // Google Sign-In succeeded. Resolve role/profile separately so transient
+        // Firestore errors can never falsely report Google Sign-In as failed.
+        try {
+          const [adminFlag, userProf] = await Promise.all([
+            checkAndClaimAdmin(result.user),
+            fetchUserProfile(result.user.uid),
+          ]);
+          setIsAdmin(adminFlag);
+          setProfile(userProf);
+          setProfileReady(true);
+          const incomplete =
+            !userProf?.phone ||
+            !userProf?.address ||
+            !userProf?.pincode ||
+            !userProf?.termsAccepted;
+          if (adminFlag) {
+            setGateDismissed(true);
+            setGateIntentMessage('');
+            setCartOpen(false);
+            setDirectBuyItem(null);
+            setSelectedProduct(null);
+            setView('admin');
+          } else if (view === 'login') {
+            setAccountInitialTab(incomplete ? 'profile' : 'orders');
+            setView('account');
+          }
+        } catch {
+          // onAuthStateChanged listener will keep retrying profile load smoothly.
         }
+        showToast('Signed in successfully!');
       }
       return { ok: true };
     } catch (err) {
       return classifyAuthError(err);
     } finally {
       signInInFlightRef.current = false;
-    }
-  };
-
-  const handleSignInRedirect = async (): Promise<void> => {
-    setRedirectAuthError('');
-    try {
-      await signInWithRedirect(auth, googleProvider);
-    } catch (err) {
-      const info = classifyAuthError(err);
-      setRedirectAuthError(info.error);
-      setView('login');
     }
   };
 
@@ -788,9 +770,7 @@ function FashionStoreApp() {
             isAdmin={isAdmin}
             userEmail={user?.email || undefined}
             siteTexts={siteTexts}
-            externalError={redirectAuthError}
             onSignInGoogle={handleSignInGoogle}
-            onSignInRedirect={handleSignInRedirect}
             onSignOut={handleSignOut}
             onOpenAdmin={() => setView('admin')}
             onBack={() => setView('store')}
@@ -1478,7 +1458,6 @@ function FashionStoreApp() {
         }}
         onSignOut={handleSignOut}
         onSignInGoogle={handleSignInGoogle}
-        onSignInRedirect={handleSignInRedirect}
         onProfileSaved={setProfile}
         onOrderPlaced={() => {
           setOrdersRefreshKey((n) => n + 1);
@@ -1500,7 +1479,6 @@ function FashionStoreApp() {
         profileReady={profileReady}
         siteTexts={siteTexts}
         intentMessage={gateIntentMessage}
-        externalError={redirectAuthError}
         onDismiss={() => {
           setGateDismissed(true);
           setGateIntentMessage('');
@@ -1512,7 +1490,6 @@ function FashionStoreApp() {
           setView('admin');
         }}
         onSignInGoogle={handleSignInGoogle}
-        onSignInRedirect={handleSignInRedirect}
         onSignOut={handleSignOut}
         onCompleted={(updated) => {
           setProfile(updated);

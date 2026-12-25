@@ -8,9 +8,7 @@ interface LoginViewProps {
   isAdmin: boolean;
   userEmail?: string;
   siteTexts: StoreSiteTexts;
-  externalError?: string;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
-  onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onOpenAdmin: () => void;
   onBack: () => void;
@@ -22,9 +20,7 @@ export function LoginView({
   isAdmin,
   userEmail,
   siteTexts,
-  externalError,
   onSignInGoogle,
-  onSignInRedirect,
   onSignOut,
   onOpenAdmin,
   onBack,
@@ -32,36 +28,22 @@ export function LoginView({
 }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [errorCode, setErrorCode] = useState('');
 
   const handleLogin = async () => {
     if (loading) return;
     setError('');
-    setErrorCode('');
     setLoading(true);
     try {
       const res = await onSignInGoogle();
-      if (!res.ok) {
-        if (res.error) setError(res.error);
-        if (res.code) setErrorCode(res.code);
+      if (!res.ok && res.error) {
+        setError(res.error);
       }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRedirect = async () => {
-    if (loading) return;
-    setError('');
-    setLoading(true);
-    try {
-      await onSignInRedirect();
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const shownError = error || externalError || '';
+  const shownError = error;
 
   return (
     <section className="min-h-[calc(100vh-4rem)] grid grid-cols-1 lg:grid-cols-2">
@@ -156,19 +138,8 @@ export function LoginView({
                     d="M12.17 5.92c1.44 0 2.73.5 3.75 1.47l2.81-2.81C17.04 2.99 14.82 2 12.17 2 8.34 2 5.03 4.21 3.42 7.41l3.27 2.55c.77-2.32 2.93-4.04 5.48-4.04z"
                   />
                 </svg>
-                <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
+                <span>{loading ? 'Signing in with Google...' : 'Continue with Google'}</span>
               </button>
-
-              {errorCode !== 'auth/unauthorized-domain' && (
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleRedirect}
-                  className="w-full py-2.5 px-4 border border-[#E6E2DA] bg-white text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  Popup blocked on phone? Use Redirect Sign-In
-                </button>
-              )}
 
               <p className="text-[11px] text-[#5C564E] text-center pt-1">
                 Partner Admins: sign in with your authorized partner email to open the Admin panel automatically. Admin emails cannot shop on the customer side.
