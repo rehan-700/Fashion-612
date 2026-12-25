@@ -60,10 +60,13 @@ import {
 import {
   buildWhatsAppStatusUrl,
   calculatePartnerSplit,
+  cleanRealPhone,
   formatFriendlyError,
   formatINR,
   generateTrackingCode,
+  MAX_PRODUCT_SIZES,
   normalizeCategoryName,
+  parseManualSizes,
   resolveCategoryNames,
   slugifyCategoryId,
   slugifyProductId,
@@ -118,6 +121,7 @@ import {
   saveSiteTexts,
   saveStorePublicConfig,
   seedStarterCatalogAdmin,
+  syncPartnerContactOnProducts,
   toggleProductOOSAdmin,
   updateOrderAdmin,
 } from '../services/store';
@@ -237,6 +241,8 @@ export function AdminView({
   const [prodSupplierNotes, setProdSupplierNotes] = useState('');
   const [prodStock, setProdStock] = useState('10');
   const [prodSizes, setProdSizes] = useState<string[]>(['S', 'M', 'L', 'XL']);
+  const [customSizeInput, setCustomSizeInput] = useState('');
+  const [sizeInputError, setSizeInputError] = useState('');
   const [prodVariants, setProdVariants] = useState<ProductVariant[]>([]);
   const [prodManualOOS, setProdManualOOS] = useState(false);
   const [prodArchived, setProdArchived] = useState(false);
@@ -272,6 +278,8 @@ export function AdminView({
   const [cfgShipFee, setCfgShipFee] = useState(String(storeConfig.shippingFee));
   const [cfgFreeMin, setCfgFreeMin] = useState(String(storeConfig.freeShippingThreshold));
   const [cfgCodEnabled, setCfgCodEnabled] = useState(storeConfig.codEnabled !== false);
+  const [cfgError, setCfgError] = useState('');
+  const [savingCfg, setSavingCfg] = useState(false);
   const razorpayStatus = getRazorpayGatewayStatus(storeConfig);
 
   const [inviteEmail, setInviteEmail] = useState('');
@@ -568,6 +576,8 @@ export function AdminView({
     setProdSupplierNotes('');
     setProdStock('10');
     setProdSizes(['S', 'M', 'L', 'XL']);
+    setCustomSizeInput('');
+    setSizeInputError('');
     setProdVariants(buildDefaultVariants(['S', 'M', 'L', 'XL'], ['Standard'], 10));
     setProdManualOOS(false);
     setProdArchived(false);
@@ -611,6 +621,8 @@ export function AdminView({
     setProdSupplierNotes(c?.supplierNotes || '');
     setProdStock(String(p.stock));
     setProdSizes(p.sizes);
+    setCustomSizeInput('');
+    setSizeInputError('');
     setProdVariants(getResolvedVariants(p));
     setProdManualOOS(Boolean(p.manualOutOfStock));
     setProdArchived(Boolean(p.archived));
@@ -729,11 +741,12 @@ export function AdminView({
       : prodColor.trim()
       ? [prodColor.trim()]
       : ['Standard'];
-    const cleanSizes = prodSizes.length > 0 ? prodSizes : ['Free Size'];
-    const finalVariants =
-      prodVariants.length > 0
-        ? prodVariants
-        : buildDefaultVariants(cleanSizes, cleanColors, stockNum);
+    const cleanSizes = prodSizes.length > 0 ? prodSizes.slice(0, MAX_PRODUCT_SIZES) : ['Free Size'];
+    const mergedVariants = buildDefaultVariants(cleanSizes, cleanColors, stockNum).map((nv) => {
+      const existing = prodVariants.find((ev) => ev.variantId === nv.variantId);
+      return existing ? { ...existing, size: nv.size, color: nv.color } : nv;
+    });
+    const finalVariants = mergedVariants.length > 0 ? mergedVariants : buildDefaultVariants(cleanSizes, cleanColors, stockNum);
     const totalAvailable = finalVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
 
     setSavingProd(true);
@@ -955,43 +968,118 @@ export function AdminView({
 
   const handleSaveStoreSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated: StorePublicConfig = {
-      whatsappNumber: cfgWa.trim(),
-      partnerOneName: cfgP1Name.trim() || 'Partner 1',
-      partnerOnePhone: cfgP1Phone.trim(),
-      partnerTwoName: cfgP2Name.trim() || 'Partner 2',
-      partnerTwoPhone: cfgP2Phone.trim(),
-      instagramHandle: cfgIg.trim(),
-      facebookUrl: cfgFb.trim(),
-      youtubeUrl: cfgYt.trim(),
-      otherSocialLabel: cfgOtherLabel.trim(),
-      otherSocialUrl: cfgOtherUrl.trim(),
-      upiId: cfgUpi.trim(),
-      announcement: cfgAnnounce.trim(),
-      shippingFee: Number(cfgShipFee) || 0,
-      freeShippingThreshold: Number(cfgFreeMin) || 0,
-      codEnabled: cfgCodEnabled,
-      onlinePaymentsEnabled: false,
-    };
-    await saveStorePublicConfig(updated);
-    onStoreConfigChanged(updated);
-    showNotice('Store contacts & payment settings saved.');
+    setCfgError('');
+    setSavingCfg(true);
+    try {
+      const p1Name = cfgP1Name.trim() || 'Partner 1';
+      const p1Phone = cleanRealPhone(cfgP1Phone);
+      const p2Name = cfgP2Name.trim() || 'Partner 2';
+      const p2Phone = cleanRealPhone(cfgP2Phone);
+      const rawWa = cleanRealPhone(cfgWa);
+      const oldP1Phone = cleanRealPhone(storeConfig.partnerOnePhone);
+      // Sync default business WhatsApp with Partner 1 when blank or when Partner 1 was updated from the same previous number
+      const nextWa = !rawWa || (p1Phone && rawWa === oldP1Phone) ? p1Phone : rawWa;
+
+      const updated: StorePublicConfig = {
+        whatsappNumber: nextWa,
+        partnerOneName: p1Name,
+        partnerOnePhone: p1Phone,
+        partnerTwoName: p2Name,
+        partnerTwoPhone: p2Phone,
+        instagramHandle: cfgIg.trim(),
+        facebookUrl: cfgFb.trim(),
+        youtubeUrl: cfgYt.trim(),
+        otherSocialLabel: cfgOtherLabel.trim(),
+        otherSocialUrl: cfgOtherUrl.trim(),
+        upiId: cfgUpi.trim(),
+        announcement: cfgAnnounce.trim(),
+        shippingFee: Number(cfgShipFee) || 0,
+        freeShippingThreshold: Number(cfgFreeMin) || 0,
+        codEnabled: cfgCodEnabled,
+        onlinePaymentsEnabled: false,
+      };
+      await saveStorePublicConfig(updated);
+
+      const syncedPartners: PartnerSettings = {
+        ...partners,
+        partnerOneName: p1Name,
+        partnerOnePhone: p1Phone,
+        partnerTwoName: p2Name,
+        partnerTwoPhone: p2Phone,
+      };
+      await savePartnerSettings(syncedPartners);
+      await syncPartnerContactOnProducts(
+        { partnerOneName: p1Name, partnerOnePhone: p1Phone, partnerTwoName: p2Name, partnerTwoPhone: p2Phone },
+        products
+      );
+
+      setPartners(syncedPartners);
+      setCfgWa(nextWa);
+      setCfgP1Phone(p1Phone);
+      setCfgP2Phone(p2Phone);
+      onStoreConfigChanged(updated);
+      await loadAll();
+      onCatalogChanged();
+      showNotice('Store contacts & payment settings saved across website and products.');
+    } catch (err) {
+      setCfgError(formatFriendlyError(err, 'Could not save store settings. Please try again.'));
+    } finally {
+      setSavingCfg(false);
+    }
   };
 
   const handleSavePartnerSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await savePartnerSettings(partners);
-    // Keep public store config partner names & phones in sync
-    const syncedPublic: StorePublicConfig = {
-      ...storeConfig,
-      partnerOneName: partners.partnerOneName.trim() || 'Partner 1',
-      partnerOnePhone: (partners.partnerOnePhone || storeConfig.partnerOnePhone || '').trim(),
-      partnerTwoName: partners.partnerTwoName.trim() || 'Partner 2',
-      partnerTwoPhone: (partners.partnerTwoPhone || storeConfig.partnerTwoPhone || '').trim(),
-    };
-    await saveStorePublicConfig(syncedPublic);
-    onStoreConfigChanged(syncedPublic);
-    showNotice('Partner split & phone settings saved.');
+    setCfgError('');
+    setSavingCfg(true);
+    try {
+      const p1Name = partners.partnerOneName.trim() || 'Partner 1';
+      const p1Phone = cleanRealPhone(partners.partnerOnePhone);
+      const p2Name = partners.partnerTwoName.trim() || 'Partner 2';
+      const p2Phone = cleanRealPhone(partners.partnerTwoPhone);
+      const oldP1Phone = cleanRealPhone(storeConfig.partnerOnePhone);
+      const curWa = cleanRealPhone(storeConfig.whatsappNumber);
+      const nextWa = !curWa || (p1Phone && curWa === oldP1Phone) ? p1Phone : curWa;
+
+      const cleanedPartners: PartnerSettings = {
+        ...partners,
+        partnerOneName: p1Name,
+        partnerOnePhone: p1Phone,
+        partnerTwoName: p2Name,
+        partnerTwoPhone: p2Phone,
+      };
+      await savePartnerSettings(cleanedPartners);
+
+      // Keep public store config partner names, phones & default WhatsApp in sync
+      const syncedPublic: StorePublicConfig = {
+        ...storeConfig,
+        whatsappNumber: nextWa,
+        partnerOneName: p1Name,
+        partnerOnePhone: p1Phone,
+        partnerTwoName: p2Name,
+        partnerTwoPhone: p2Phone,
+      };
+      await saveStorePublicConfig(syncedPublic);
+      await syncPartnerContactOnProducts(
+        { partnerOneName: p1Name, partnerOnePhone: p1Phone, partnerTwoName: p2Name, partnerTwoPhone: p2Phone },
+        products
+      );
+
+      setPartners(cleanedPartners);
+      setCfgWa(nextWa);
+      setCfgP1Name(p1Name);
+      setCfgP1Phone(p1Phone);
+      setCfgP2Name(p2Name);
+      setCfgP2Phone(p2Phone);
+      onStoreConfigChanged(syncedPublic);
+      await loadAll();
+      onCatalogChanged();
+      showNotice('Partner split & phone settings saved across website and products.');
+    } catch (err) {
+      setCfgError(formatFriendlyError(err, 'Could not save partner settings. Please try again.'));
+    } finally {
+      setSavingCfg(false);
+    }
   };
 
   const handleInvitePartner = async (e: React.FormEvent) => {
@@ -1127,9 +1215,25 @@ export function AdminView({
   );
 
   const toggleSizeOption = (size: string) => {
+    setSizeInputError('');
     setProdSizes((prev) =>
-      prev.includes(size) ? prev.filter((s) => s !== size) : [...prev, size]
+      prev.includes(size)
+        ? prev.filter((s) => s !== size)
+        : prev.length >= MAX_PRODUCT_SIZES
+        ? prev
+        : [...prev, size]
     );
+  };
+
+  const handleAddManualSizes = () => {
+    const res = parseManualSizes(customSizeInput, prodSizes, MAX_PRODUCT_SIZES);
+    if (res.error && res.added.length === 0) {
+      setSizeInputError(res.error);
+      return;
+    }
+    setSizeInputError(res.error || '');
+    setProdSizes(res.nextSizes);
+    setCustomSizeInput('');
   };
 
   const previewMargin = (Number(prodPrice) || 0) - (Number(prodCost) || 0);
@@ -1889,7 +1993,9 @@ export function AdminView({
 
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="block text-xs font-medium">Available Sizes</span>
+                        <span className="block text-xs font-medium">
+                          Available Sizes ({prodSizes.length}/{MAX_PRODUCT_SIZES})
+                        </span>
                         <button
                           type="button"
                           onClick={handleRegenerateVariants}
@@ -1913,6 +2019,69 @@ export function AdminView({
                             {sz}
                           </button>
                         ))}
+                      </div>
+
+                      {/* Manual / Custom Size Entry */}
+                      <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-3 space-y-2">
+                        <label className="block text-[11px] font-medium text-[#111111]">
+                          Add Manual / Custom Size (e.g. 28, 30, 32, 2.4, UK 7, 1-2 Yrs, 3XL)
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={customSizeInput}
+                            onChange={(e) => {
+                              setCustomSizeInput(e.target.value);
+                              if (sizeInputError) setSizeInputError('');
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddManualSizes();
+                              }
+                            }}
+                            placeholder="Type one or comma-separated sizes"
+                            className="flex-1 bg-white border border-[#E6E2DA] px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddManualSizes}
+                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Size</span>
+                          </button>
+                        </div>
+                        {sizeInputError && (
+                          <p className="text-[11px] text-[#9E2A2B]">{sizeInputError}</p>
+                        )}
+                        {prodSizes.length > 0 && (
+                          <div className="pt-1">
+                            <p className="text-[10px] text-[#5C564E] mb-1.5">
+                              Selected sizes on this product (tap × to remove):
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {prodSizes.map((sz) => (
+                                <span
+                                  key={sz}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-black text-[#DFBE6F] text-[11px] font-medium"
+                                >
+                                  <span>{sz}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setProdSizes((prev) => prev.filter((item) => item !== sz))
+                                    }
+                                    aria-label={`Remove size ${sz}`}
+                                    className="text-white/75 hover:text-white cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {prodVariants.length > 0 && (
@@ -3510,9 +3679,21 @@ export function AdminView({
                       Partner Contacts, Social Media, UPI &amp; Shipping
                     </h2>
                     <p className="text-xs text-[#5C564E] mt-1">
-                      Leave any social media field blank to hide its icon and link completely from the website.
+                      Saving here updates Partner 1/2 WhatsApp numbers everywhere on the website and on existing products. Leave any social media field blank to hide it completely.
                     </p>
                   </div>
+
+                  {cfgError && (
+                    <div className="bg-[#FDF0F0] border border-[#9E2A2B]/30 text-[#9E2A2B] px-3 py-2 text-xs">
+                      {cfgError}
+                    </div>
+                  )}
+
+                  {!cleanRealPhone(cfgP1Phone) && !cleanRealPhone(cfgWa) && (
+                    <div className="bg-[#FFF9ED] border border-[#C9A24B]/60 text-[#5C4A1A] px-3 py-2 text-xs">
+                      No WhatsApp number is saved yet. Add your real number below (for example, <span className="font-mono">919XXXXXXXXX</span>) so customers can message you.
+                    </div>
+                  )}
 
                   {/* Both Admin Partner Numbers */}
                   <div className="bg-[#F3F1EC] p-4 space-y-3 text-xs">
@@ -3534,7 +3715,7 @@ export function AdminView({
                         <input
                           value={cfgP1Phone}
                           onChange={(e) => setCfgP1Phone(e.target.value)}
-                          placeholder="919876543210"
+                          placeholder="e.g. 919XXXXXXXXX"
                           className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
                         />
                       </div>
@@ -3621,7 +3802,7 @@ export function AdminView({
                       <input
                         value={cfgWa}
                         onChange={(e) => setCfgWa(e.target.value)}
-                        placeholder="919876543210"
+                        placeholder="Leave blank to use Partner 1 number"
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
                       />
                     </div>
@@ -3695,9 +3876,10 @@ export function AdminView({
                   </div>
                   <button
                     type="submit"
-                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                    disabled={savingCfg}
+                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer disabled:opacity-50"
                   >
-                    Save Store Details
+                    {savingCfg ? 'Saving...' : 'Save Store Details'}
                   </button>
                 </form>
 
@@ -3781,9 +3963,10 @@ export function AdminView({
                   </div>
                   <button
                     type="submit"
-                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                    disabled={savingCfg}
+                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer disabled:opacity-50"
                   >
-                    Save Split
+                    {savingCfg ? 'Saving...' : 'Save Split'}
                   </button>
                 </form>
 

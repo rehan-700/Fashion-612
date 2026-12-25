@@ -10,6 +10,7 @@ import {
   formatINR,
   generateOrderNumber,
   generateTrackingCode,
+  isPlaceholderPhone,
   isSafeImageUrl,
   isValidIndianPhone,
   isValidIndianPincode,
@@ -18,7 +19,9 @@ import {
   normalizeInstagramUrl,
   normalizePhoneDigits,
   normalizeSafeExternalUrl,
+  parseManualSizes,
   resolveCategoryNames,
+  resolveLivePartnerContact,
   sanitizeSpreadsheetCell,
   slugifyCategoryId,
 } from './commerce';
@@ -138,7 +141,7 @@ test('emailToInviteId sanitizes emails into valid Firestore doc IDs', () => {
 });
 
 test('buildWhatsAppOrderUrl encodes brand, order ID, and never mentions external suppliers', () => {
-  const url = buildWhatsAppOrderUrl('+91 98765 43210', {
+  const url = buildWhatsAppOrderUrl('+91 99999 12345', {
     orderNumber: 'F612-2026-1042',
     customerName: 'Ananya Sharma',
     phone: '9811122233',
@@ -160,10 +163,78 @@ test('buildWhatsAppOrderUrl encodes brand, order ID, and never mentions external
     total: 1699,
     paymentMethod: 'COD',
   });
-  assert.ok(url.startsWith('https://wa.me/919876543210?text='));
+  assert.ok(url.startsWith('https://wa.me/919999912345?text='));
   assert.ok(decodeURIComponent(url).includes('Fashion 612'));
   assert.ok(decodeURIComponent(url).includes('F612-2026-1042'));
   assert.ok(!decodeURIComponent(url).toLowerCase().includes('meesho'));
+
+  // Blank or dummy placeholder numbers must never produce a link to a stranger
+  assert.equal(
+    buildWhatsAppOrderUrl('919876543210', {
+      orderNumber: 'F612-2026-1043',
+      customerName: 'Test',
+      phone: '9811122233',
+      address: '12 MG Road',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      pincode: '560001',
+      items: [],
+      total: 0,
+      paymentMethod: 'COD',
+    }),
+    ''
+  );
+});
+
+test('isPlaceholderPhone and resolveLivePartnerContact always prefer real live numbers', () => {
+  assert.equal(isPlaceholderPhone('919876543210'), true);
+  assert.equal(isPlaceholderPhone('9876543210'), true);
+  assert.equal(isPlaceholderPhone('919988776655'), false);
+
+  const resolved = resolveLivePartnerContact(
+    {
+      whatsappNumber: '919988776655',
+      partnerOneName: 'Rehan',
+      partnerOnePhone: '919988776655',
+      partnerTwoName: 'Partner 2',
+      partnerTwoPhone: '',
+    },
+    'partner1',
+    'Old Name',
+    '919876543210'
+  );
+  assert.equal(resolved.name, 'Rehan');
+  assert.equal(resolved.phone, '919988776655');
+
+  const emptyWhenOnlyPlaceholder = resolveLivePartnerContact(
+    {
+      whatsappNumber: '919876543210',
+      partnerOneName: 'Rehan',
+      partnerOnePhone: '919876543210',
+      partnerTwoName: 'Partner 2',
+      partnerTwoPhone: '',
+    },
+    'partner1',
+    'Rehan',
+    '919876543210'
+  );
+  assert.equal(emptyWhenOnlyPlaceholder.phone, '');
+});
+
+test('parseManualSizes supports comma-separated custom sizes, deduplicates, and caps length', () => {
+  const first = parseManualSizes(' 28, 30, 32, m ', ['S', 'M']);
+  assert.deepEqual(first.nextSizes, ['S', 'M', '28', '30', '32']);
+  assert.deepEqual(first.added, ['28', '30', '32']);
+  assert.equal(first.error, undefined);
+
+  const bangles = parseManualSizes('2.4, 2.6, 2.8', []);
+  assert.deepEqual(bangles.nextSizes, ['2.4', '2.6', '2.8']);
+
+  const blank = parseManualSizes('   ', ['M']);
+  assert.ok(blank.error);
+
+  const tooLong = parseManualSizes('X'.repeat(40), ['M']);
+  assert.ok(tooLong.error);
 });
 
 test('isSafeImageUrl blocks javascript, data, and protocol-relative URLs', () => {

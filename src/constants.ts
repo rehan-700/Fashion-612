@@ -85,9 +85,9 @@ export const INDIAN_STATES = [
 ];
 
 export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
-  whatsappNumber: '919876543210',
+  whatsappNumber: '',
   partnerOneName: 'Partner 1',
-  partnerOnePhone: '919876543210',
+  partnerOnePhone: '',
   partnerTwoName: 'Partner 2',
   partnerTwoPhone: '',
   instagramHandle: '',
@@ -145,7 +145,7 @@ export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
 export const DEFAULT_PARTNER_SETTINGS: PartnerSettings = {
   partnerOneName: 'Partner 1',
   partnerOneEmail: PRIMARY_ADMIN_EMAIL,
-  partnerOnePhone: '919876543210',
+  partnerOnePhone: '',
   partnerOneSplit: 50,
   partnerTwoName: 'Partner 2',
   partnerTwoEmail: '',

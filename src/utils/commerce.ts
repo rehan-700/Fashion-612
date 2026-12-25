@@ -1,4 +1,4 @@
-import { CartItem, Coupon, Order, PartnerSettings } from '../types';
+import { CartItem, Coupon, Order, PartnerSettings, StorePublicConfig } from '../types';
 
 export function formatINR(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -212,6 +212,45 @@ export function calculatePartnerSplit(
   return { partnerOneShare: p1, partnerTwoShare: p2 };
 }
 
+export function isPlaceholderPhone(phone?: string | null): boolean {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return false;
+  return digits === '9876543210' || digits === '919876543210' || /^91?0{8,}$/.test(digits);
+}
+
+export function cleanRealPhone(phone?: string | null): string {
+  const trimmed = (phone || '').trim();
+  if (!trimmed || isPlaceholderPhone(trimmed)) return '';
+  return trimmed;
+}
+
+export function formatWhatsAppDigits(phone?: string | null): string {
+  const cleaned = cleanRealPhone(phone).replace(/\D/g, '');
+  if (!cleaned) return '';
+  return cleaned.length === 10 ? `91${cleaned}` : cleaned;
+}
+
+export function resolveLivePartnerContact(
+  storeConfig: Pick<StorePublicConfig, 'whatsappNumber' | 'partnerOneName' | 'partnerOnePhone' | 'partnerTwoName' | 'partnerTwoPhone'>,
+  adminId?: 'partner1' | 'partner2',
+  fallbackName?: string,
+  fallbackPhone?: string
+): { name: string; phone: string } {
+  const isP2 = adminId === 'partner2';
+  const liveName = isP2
+    ? (storeConfig.partnerTwoName || fallbackName || 'Partner 2').trim()
+    : (storeConfig.partnerOneName || fallbackName || 'Partner 1').trim();
+  const livePartnerPhone = isP2
+    ? cleanRealPhone(storeConfig.partnerTwoPhone)
+    : cleanRealPhone(storeConfig.partnerOnePhone);
+  const storeWa = cleanRealPhone(storeConfig.whatsappNumber);
+  const snapPhone = cleanRealPhone(fallbackPhone);
+  return {
+    name: liveName,
+    phone: livePartnerPhone || storeWa || snapPhone || '',
+  };
+}
+
 export function buildWhatsAppOrderUrl(
   whatsappNumber: string,
   order: Pick<
@@ -230,7 +269,8 @@ export function buildWhatsAppOrderUrl(
     | 'paymentRef'
   >
 ): string {
-  const digits = whatsappNumber.replace(/\D/g, '') || '919876543210';
+  const digits = formatWhatsAppDigits(whatsappNumber);
+  if (!digits) return '';
   const lines = [
     `Hello Fashion 612! I just placed an order.`,
     ``,
@@ -258,7 +298,8 @@ export function buildWhatsAppProductUrl(
   price: number,
   size: string
 ): string {
-  const digits = whatsappNumber.replace(/\D/g, '') || '919876543210';
+  const digits = formatWhatsAppDigits(whatsappNumber);
+  if (!digits) return '';
   const msg = `Hi Fashion 612! I'm interested in *${productName}* (${formatINR(price)}, Size: ${size}). Is it available?`;
   return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
 }
@@ -357,3 +398,49 @@ export function formatFriendlyError(error: unknown, fallback = 'Something went w
   return trimmed.slice(0, 260);
 }
 
+export const MAX_PRODUCT_SIZES = 20;
+
+export function parseManualSizes(
+  rawInput: string,
+  existingSizes: string[],
+  maxCount = MAX_PRODUCT_SIZES
+): { nextSizes: string[]; added: string[]; error?: string } {
+  const tokens = (rawInput || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    return { nextSizes: existingSizes, added: [], error: 'Enter a size (e.g. 38, 2.4, UK 7, or 28, 30, 32).' };
+  }
+
+  const seen = new Set(existingSizes.map((s) => s.toLowerCase()));
+  const nextSizes = [...existingSizes];
+  const added: string[] = [];
+  let tooLong = false;
+  let hitCap = false;
+
+  for (const token of tokens) {
+    if (token.length > 32) {
+      tooLong = true;
+      continue;
+    }
+    const key = token.toLowerCase();
+    if (seen.has(key)) continue;
+    if (nextSizes.length >= maxCount) {
+      hitCap = true;
+      break;
+    }
+    seen.add(key);
+    nextSizes.push(token);
+    added.push(token);
+  }
+
+  if (tooLong && added.length === 0) {
+    return { nextSizes, added, error: 'Each size must be 32 characters or fewer.' };
+  }
+  if (hitCap) {
+    return { nextSizes, added, error: `Maximum ${maxCount} sizes allowed per product.` };
+  }
+  return { nextSizes, added };
+}

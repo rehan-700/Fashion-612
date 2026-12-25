@@ -92,7 +92,7 @@ service cloud.firestore {
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
         && data.stock is number && data.stock >= 0 && data.stock <= 100000
         && (!( 'reservedStockTotal' in data ) || (data.reservedStockTotal is number && data.reservedStockTotal >= 0 && data.reservedStockTotal <= 100000))
-        && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 10 && data.sizes[0] is string
+        && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 20 && data.sizes[0] is string && data.sizes[0].size() >= 1 && data.sizes[0].size() <= 32
         && (!( 'variants' in data ) || (data.variants is list && data.variants.size() <= 60))
         && (!( 'manualOutOfStock' in data ) || data.manualOutOfStock is bool)
         && (!( 'archived' in data ) || data.archived is bool)

@@ -557,15 +557,24 @@ export function AccountView({
                             <ChevronDown className="w-3.5 h-3.5" />
                           )}
                         </button>
-                        <a
-                          href={buildWhatsAppOrderUrl(storeConfig.whatsappNumber, order)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-[#A68232] font-medium hover:underline"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Order Help</span>
-                        </a>
+                        {(() => {
+                          const waHref = buildWhatsAppOrderUrl(
+                            storeConfig.partnerOnePhone || storeConfig.whatsappNumber,
+                            order
+                          );
+                          if (!waHref) return null;
+                          return (
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 text-[#A68232] font-medium hover:underline"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>Order Help</span>
+                            </a>
+                          );
+                        })()}
                         {(order.status === 'placed' || order.status === 'pending') && (
                           <button
                             type="button"

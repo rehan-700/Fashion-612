@@ -25,6 +25,7 @@ import {
   calculateDiscountPercent,
   formatINR,
   isValidIndianPincode,
+  resolveLivePartnerContact,
 } from '../utils/commerce';
 import {
   getProductColors,
@@ -126,9 +127,20 @@ export function ProductDetailModal({
   const lowStock = isLowStock(variantStock);
   const maxQty = Math.max(1, Math.min(10, variantStock));
 
-  const contactPhone = (product.uploadedByPhone || '').trim() || storeConfig.whatsappNumber;
-  const contactLabel = (product.uploadedByPhone || '').trim() && product.uploadedByName
-    ? `Ask ${product.uploadedByName} on WhatsApp`
+  const liveContact = resolveLivePartnerContact(
+    storeConfig,
+    product.uploadedByAdminId,
+    product.uploadedByName,
+    product.uploadedByPhone
+  );
+  const productWaUrl = buildWhatsAppProductUrl(
+    liveContact.phone,
+    product.name,
+    product.price,
+    chosenSize
+  );
+  const contactLabel = liveContact.name && product.uploadedByAdminId
+    ? `Ask ${liveContact.name} on WhatsApp`
     : 'Ask a Question on WhatsApp';
 
   const discountPct = calculateDiscountPercent(product.mrp, product.price);
@@ -557,25 +569,22 @@ export function ProductDetailModal({
                 </button>
               </div>
 
-              <a
-                href={buildWhatsAppProductUrl(
-                  contactPhone,
-                  product.name,
-                  product.price,
-                  chosenSize
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-4 border border-[#111111]/20 bg-white text-[#111111] text-xs font-medium flex items-center justify-center gap-2 hover:border-[#C9A24B] hover:text-[#A68232] transition-colors mb-2"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{contactLabel}</span>
-              </a>
+              {productWaUrl && (
+                <a
+                  href={productWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 px-4 border border-[#111111]/20 bg-white text-[#111111] text-xs font-medium flex items-center justify-center gap-2 hover:border-[#C9A24B] hover:text-[#A68232] transition-colors mb-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{contactLabel}</span>
+                </a>
+              )}
 
-              {product.uploadedByName && (
+              {product.uploadedByAdminId && (
                 <p className="text-[11px] text-[#5C564E] text-center mb-5">
-                  Managed by <span className="font-medium text-[#111111]">{product.uploadedByName}</span>
-                  {product.uploadedByPhone ? ` · ${product.uploadedByPhone}` : ''}
+                  Managed by <span className="font-medium text-[#111111]">{liveContact.name}</span>
+                  {liveContact.phone ? ` · ${liveContact.phone}` : ''}
                 </p>
               )}
 

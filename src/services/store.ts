@@ -52,10 +52,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   calculateCouponDiscount,
+  cleanRealPhone,
   emailToInviteId,
   generateTrackingCode,
   isSafeImageUrl,
   isValidTrackingCode,
+  MAX_PRODUCT_SIZES,
   normalizeCategoryName,
   slugifyCategoryId,
 } from '../utils/commerce';
@@ -164,7 +166,13 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'public'));
     if (snap.exists()) {
-      return { ...DEFAULT_STORE_CONFIG, ...(snap.data() as Partial<StorePublicConfig>) };
+      const merged = { ...DEFAULT_STORE_CONFIG, ...(snap.data() as Partial<StorePublicConfig>) };
+      return {
+        ...merged,
+        whatsappNumber: cleanRealPhone(merged.whatsappNumber),
+        partnerOnePhone: cleanRealPhone(merged.partnerOnePhone),
+        partnerTwoPhone: cleanRealPhone(merged.partnerTwoPhone),
+      };
     }
     return DEFAULT_STORE_CONFIG;
   } catch {
@@ -176,13 +184,16 @@ export async function saveStorePublicConfig(
   config: Omit<StorePublicConfig, 'updatedAt'>
 ): Promise<void> {
   const path = 'storeConfig/public';
+  const cleanP1 = cleanRealPhone(config.partnerOnePhone).slice(0, 20);
+  const cleanWa = (cleanRealPhone(config.whatsappNumber) || cleanP1).slice(0, 20);
+  const cleanP2 = cleanRealPhone(config.partnerTwoPhone).slice(0, 20);
   try {
     await setDoc(doc(db, 'storeConfig', 'public'), {
-      whatsappNumber: (config.whatsappNumber || '').trim().slice(0, 20),
+      whatsappNumber: cleanWa,
       partnerOneName: (config.partnerOneName || '').trim().slice(0, 80),
-      partnerOnePhone: (config.partnerOnePhone || '').trim().slice(0, 20),
+      partnerOnePhone: cleanP1,
       partnerTwoName: (config.partnerTwoName || '').trim().slice(0, 80),
-      partnerTwoPhone: (config.partnerTwoPhone || '').trim().slice(0, 20),
+      partnerTwoPhone: cleanP2,
       instagramHandle: (config.instagramHandle || '').trim().slice(0, 200),
       facebookUrl: (config.facebookUrl || '').trim().slice(0, 240),
       youtubeUrl: (config.youtubeUrl || '').trim().slice(0, 240),
@@ -262,7 +273,13 @@ export async function fetchPartnerSettings(): Promise<PartnerSettings> {
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'partners'));
     if (snap.exists()) {
-      return snap.data() as PartnerSettings;
+      const data = snap.data() as PartnerSettings;
+      return {
+        ...DEFAULT_PARTNER_SETTINGS,
+        ...data,
+        partnerOnePhone: cleanRealPhone(data.partnerOnePhone),
+        partnerTwoPhone: cleanRealPhone(data.partnerTwoPhone),
+      };
     }
     return DEFAULT_PARTNER_SETTINGS;
   } catch (error) {
@@ -280,17 +297,66 @@ export async function savePartnerSettings(
     await setDoc(doc(db, 'storeConfig', 'partners'), {
       partnerOneName: settings.partnerOneName.slice(0, 80),
       partnerOneEmail: settings.partnerOneEmail.trim().toLowerCase().slice(0, 160),
-      partnerOnePhone: (settings.partnerOnePhone || '').trim().slice(0, 20),
+      partnerOnePhone: cleanRealPhone(settings.partnerOnePhone).slice(0, 20),
       partnerOneSplit: splitOne,
       partnerTwoName: settings.partnerTwoName.slice(0, 80),
       partnerTwoEmail: settings.partnerTwoEmail.trim().toLowerCase().slice(0, 160),
-      partnerTwoPhone: (settings.partnerTwoPhone || '').trim().slice(0, 20),
+      partnerTwoPhone: cleanRealPhone(settings.partnerTwoPhone).slice(0, 20),
       partnerTwoSplit: splitTwo,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function syncPartnerContactOnProducts(
+  contacts: {
+    partnerOneName: string;
+    partnerOnePhone: string;
+    partnerTwoName: string;
+    partnerTwoPhone: string;
+  },
+  existingProducts: Array<{
+    id: string;
+    uploadedByAdminId?: 'partner1' | 'partner2';
+    uploadedByName?: string;
+    uploadedByPhone?: string;
+  }>
+): Promise<number> {
+  const p1Name = (contacts.partnerOneName || 'Partner 1').trim().slice(0, 80);
+  const p1Phone = cleanRealPhone(contacts.partnerOnePhone).slice(0, 20);
+  const p2Name = (contacts.partnerTwoName || 'Partner 2').trim().slice(0, 80);
+  const p2Phone = cleanRealPhone(contacts.partnerTwoPhone).slice(0, 20);
+
+  const stale = existingProducts.filter((p) => {
+    const isP2 = p.uploadedByAdminId === 'partner2';
+    const nextName = isP2 ? p2Name : p1Name;
+    const nextPhone = isP2 ? p2Phone : p1Phone;
+    return (p.uploadedByName || '') !== nextName || (p.uploadedByPhone || '') !== nextPhone;
+  });
+  if (stale.length === 0) return 0;
+
+  let updatedCount = 0;
+  for (let i = 0; i < stale.length; i += 40) {
+    const chunk = stale.slice(i, i + 40);
+    const batch = writeBatch(db);
+    for (const p of chunk) {
+      const isP2 = p.uploadedByAdminId === 'partner2';
+      batch.update(doc(db, 'products', p.id), {
+        uploadedByName: isP2 ? p2Name : p1Name,
+        uploadedByPhone: isP2 ? p2Phone : p1Phone,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+      updatedCount += chunk.length;
+    } catch {
+      // Non-fatal: storefront still resolves live partner phone from storeConfig
+    }
+  }
+  return updatedCount;
 }
 
 // -----------------------------------------------------------------------------
@@ -467,7 +533,15 @@ export async function saveProductAdmin(
   const uploadedByAdminId =
     product.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1';
 
-  const cleanSizes = product.sizes.length > 0 ? product.sizes.slice(0, 10) : ['Free Size'];
+  const normalizedSizes = Array.from(
+    new Map(
+      (product.sizes || [])
+        .map((s) => (s || '').trim().replace(/\s+/g, ' ').slice(0, 32))
+        .filter(Boolean)
+        .map((s) => [s.toLowerCase(), s])
+    ).values()
+  ).slice(0, MAX_PRODUCT_SIZES);
+  const cleanSizes = normalizedSizes.length > 0 ? normalizedSizes : ['Free Size'];
   const cleanColors = getProductColors(product).slice(0, 12);
   const normalizedVariants: ProductVariant[] = (
     Array.isArray(product.variants) && product.variants.length > 0
@@ -777,15 +851,24 @@ export async function seedStarterCatalogAdmin(): Promise<void> {
       });
     }
 
-    batch.set(doc(db, 'storeConfig', 'public'), {
-      ...DEFAULT_STORE_CONFIG,
-      updatedAt: serverTimestamp(),
-    });
+    const [pubSnap, txtSnap] = await Promise.all([
+      getDoc(doc(db, 'storeConfig', 'public')),
+      getDoc(doc(db, 'storeConfig', 'texts')),
+    ]);
 
-    batch.set(doc(db, 'storeConfig', 'texts'), {
-      ...DEFAULT_SITE_TEXTS,
-      updatedAt: serverTimestamp(),
-    });
+    if (!pubSnap.exists()) {
+      batch.set(doc(db, 'storeConfig', 'public'), {
+        ...DEFAULT_STORE_CONFIG,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (!txtSnap.exists()) {
+      batch.set(doc(db, 'storeConfig', 'texts'), {
+        ...DEFAULT_SITE_TEXTS,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     await batch.commit();
   } catch (error) {

@@ -1050,15 +1050,24 @@ export function CartDrawer({
               </div>
             </div>
 
-            <a
-              href={buildWhatsAppOrderUrl(storeConfig.whatsappNumber, confirmedOrder)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-3 bg-[#C9A24B] text-black text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#B08B36] transition-colors mb-2.5"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Send Order on WhatsApp</span>
-            </a>
+            {(() => {
+              const waHref = buildWhatsAppOrderUrl(
+                storeConfig.partnerOnePhone || storeConfig.whatsappNumber,
+                confirmedOrder
+              );
+              if (!waHref) return null;
+              return (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3 bg-[#C9A24B] text-black text-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#B08B36] transition-colors mb-2.5"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Send Order on WhatsApp</span>
+                </a>
+              );
+            })()}
 
             <button
               type="button"
