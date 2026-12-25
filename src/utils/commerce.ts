@@ -289,3 +289,37 @@ export function slugifyProductId(name: string): string {
   const suffix = Math.random().toString(36).slice(2, 6);
   return `${base || 'item'}-${suffix}`;
 }
+
+export function normalizeCategoryName(raw: string): string {
+  return (raw || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+
+export function slugifyCategoryId(name: string): string {
+  const base = normalizeCategoryName(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return base || 'category';
+}
+
+export function resolveCategoryNames(
+  defaultCategories: string[],
+  customCategories: Array<{ name: string }>,
+  productCategories: string[] = []
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const push = (raw: string) => {
+    const clean = normalizeCategoryName(raw);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(clean);
+  };
+  defaultCategories.forEach(push);
+  customCategories.forEach((c) => push(c.name));
+  productCategories.forEach(push);
+  return result;
+}

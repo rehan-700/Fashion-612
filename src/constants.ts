@@ -11,6 +11,8 @@ import {
 export const BRAND_LOGO_URL =
   '/assets/aistudio/file_00000000844492118b719f9c4009253d_71422238.png';
 
+export const STORE_SHARE_URL = 'https://fashion612.netlify.app/';
+
 export const PRODUCT_IMAGE_PRESETS = [
   {
     label: 'Emerald Banarasi Anarkali',

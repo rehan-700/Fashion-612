@@ -22,6 +22,7 @@ import {
   User,
 } from 'firebase/auth';
 import {
+  BRAND_LOGO_URL,
   CATEGORIES,
   CATEGORY_THUMBNAILS,
   DEFAULT_SITE_TEXTS,
@@ -33,6 +34,7 @@ import {
   CartItem,
   Product,
   ProductCategory,
+  StoreCategory,
   StorePublicConfig,
   StoreSiteTexts,
   UserProfile,
@@ -40,6 +42,7 @@ import {
 import { auth, googleProvider, testConnection } from './firebase';
 import {
   checkAndClaimAdmin,
+  fetchPublicCategories,
   fetchPublicProducts,
   fetchSiteTexts,
   fetchStorePublicConfig,
@@ -47,7 +50,7 @@ import {
   fetchWishlistIds,
   toggleWishlistDoc,
 } from './services/store';
-import { isValidIndianPincode } from './utils/commerce';
+import { isValidIndianPincode, resolveCategoryNames } from './utils/commerce';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -91,6 +94,7 @@ function FashionStoreApp() {
 
   const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(DEFAULT_STORE_CONFIG);
   const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(DEFAULT_SITE_TEXTS);
+  const [customCategories, setCustomCategories] = useState<StoreCategory[]>([]);
   const [products, setProducts] = useState<Product[]>(STARTER_PRODUCTS);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
@@ -174,11 +178,12 @@ function FashionStoreApp() {
     }
   }, []);
 
-  // Boot connection check + public catalog, store config & editable texts
+  // Boot connection check + public catalog, categories, store config & editable texts
   useEffect(() => {
     testConnection();
     fetchStorePublicConfig().then((cfg) => setStoreConfig(cfg));
     fetchSiteTexts().then((texts) => setSiteTexts(texts));
+    fetchPublicCategories().then((cats) => setCustomCategories(cats));
     refreshCatalog();
   }, [refreshCatalog]);
 
@@ -567,9 +572,32 @@ function FashionStoreApp() {
     ? `Delivering to ${activeCity ? `${activeCity} - ` : ''}${activePin}`
     : siteTexts.deliveryEmptyLabel;
 
+  const availableCategories = useMemo(
+    () =>
+      resolveCategoryNames(
+        CATEGORIES,
+        customCategories,
+        products.map((p) => p.category)
+      ),
+    [customCategories, products]
+  );
+
+  const getCategoryThumb = (key: ProductCategory | 'All'): string => {
+    if (key === 'All') return CATEGORY_THUMBNAILS.All;
+    const customDoc = customCategories.find(
+      (c) => c.name.toLowerCase() === key.toLowerCase()
+    );
+    if (customDoc?.imageUrl) return customDoc.imageUrl;
+    if (CATEGORY_THUMBNAILS[key]) return CATEGORY_THUMBNAILS[key];
+    const prodMatch = products.find(
+      (p) => (p.category || '').toLowerCase() === key.toLowerCase() && p.imageUrl
+    );
+    return prodMatch?.imageUrl || BRAND_LOGO_URL;
+  };
+
   const categoryCards: Array<{ key: ProductCategory | 'All'; label: string }> = [
     { key: 'All', label: siteTexts.allCategoryLabel || 'For You' },
-    ...CATEGORIES.map((c) => ({ key: c, label: c })),
+    ...availableCategories.map((c) => ({ key: c, label: c })),
   ];
 
   if (view === 'admin' && user && isAdmin) {
@@ -580,8 +608,10 @@ function FashionStoreApp() {
         siteTexts={siteTexts}
         onStoreConfigChanged={setStoreConfig}
         onSiteTextsChanged={setSiteTexts}
+        onCategoriesChanged={setCustomCategories}
         onCatalogChanged={refreshCatalog}
         onBackToStore={() => setView('store')}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -831,10 +861,14 @@ function FashionStoreApp() {
                           }`}
                         >
                           <img
-                            src={CATEGORY_THUMBNAILS[key]}
+                            src={getCategoryThumb(key)}
                             alt={label}
                             referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover object-top"
+                            className={`w-full h-full ${
+                              getCategoryThumb(key) === BRAND_LOGO_URL
+                                ? 'bg-black object-contain p-1.5'
+                                : 'object-cover object-top'
+                            }`}
                           />
                         </div>
                         {active && (
@@ -987,6 +1021,7 @@ function FashionStoreApp() {
       <Footer
         config={storeConfig}
         siteTexts={siteTexts}
+        categories={availableCategories}
         onNavigate={(next) => {
           if (next === 'account' || next === 'track') {
             openAccountTab('orders');

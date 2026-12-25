@@ -1,15 +1,19 @@
 import {
   ArrowLeft,
+  Check,
   Database,
   Download,
   Edit3,
   ImagePlus,
+  LogOut,
   MessageCircle,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   Star,
+  Tag,
   Trash2,
   UserPlus,
   X,
@@ -18,10 +22,13 @@ import { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   ALL_SIZES,
+  BRAND_LOGO_URL,
   CATEGORIES,
+  CATEGORY_THUMBNAILS,
   DEFAULT_PARTNER_SETTINGS,
   DEFAULT_SITE_TEXTS,
   PRIMARY_ADMIN_EMAIL,
+  STORE_SHARE_URL,
 } from '../constants';
 import {
   AdminMember,
@@ -34,6 +41,7 @@ import {
   Product,
   ProductCategory,
   ProductCost,
+  StoreCategory,
   StorePublicConfig,
   StoreSiteTexts,
   UserProfile,
@@ -43,9 +51,13 @@ import {
   calculatePartnerSplit,
   formatINR,
   generateTrackingCode,
+  normalizeCategoryName,
+  resolveCategoryNames,
+  slugifyCategoryId,
   slugifyProductId,
 } from '../utils/commerce';
 import {
+  compressProductImage,
   compressProductImages,
   MAX_PRODUCT_PHOTOS,
 } from '../utils/imageUpload';
@@ -58,6 +70,7 @@ import {
 } from '../utils/exportExcel';
 import {
   createPartnerInvite,
+  deleteCategoryAdmin,
   deleteCouponAdmin,
   deletePartnerInvite,
   deleteProductAdmin,
@@ -70,7 +83,9 @@ import {
   fetchPartnerInvites,
   fetchPartnerSettings,
   fetchProductCostsAdmin,
+  fetchPublicCategories,
   formatOrderDate,
+  saveCategoryAdmin,
   saveCouponAdmin,
   saveOrderFinancialAdmin,
   savePartnerSettings,
@@ -88,11 +103,21 @@ interface AdminViewProps {
   siteTexts: StoreSiteTexts;
   onStoreConfigChanged: (cfg: StorePublicConfig) => void;
   onSiteTextsChanged: (texts: StoreSiteTexts) => void;
+  onCategoriesChanged: (cats: StoreCategory[]) => void;
   onCatalogChanged: () => void;
   onBackToStore: () => void;
+  onSignOut: () => Promise<void>;
 }
 
-type AdminTab = 'overview' | 'products' | 'orders' | 'customers' | 'texts' | 'coupons' | 'settings';
+type AdminTab =
+  | 'overview'
+  | 'products'
+  | 'categories'
+  | 'orders'
+  | 'customers'
+  | 'texts'
+  | 'coupons'
+  | 'settings';
 
 export function AdminView({
   user,
@@ -100,14 +125,19 @@ export function AdminView({
   siteTexts,
   onStoreConfigChanged,
   onSiteTextsChanged,
+  onCategoriesChanged,
   onCatalogChanged,
   onBackToStore,
+  onSignOut,
 }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string>('');
+  const [signingOut, setSigningOut] = useState(false);
+  const [copiedStoreLink, setCopiedStoreLink] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
+  const [customCategories, setCustomCategories] = useState<StoreCategory[]>([]);
   const [costs, setCosts] = useState<Record<string, ProductCost>>({});
   const [orders, setOrders] = useState<Order[]>([]);
   const [financials, setFinancials] = useState<Record<string, OrderFinancial>>({});
@@ -119,6 +149,18 @@ export function AdminView({
   const [invites, setInvites] = useState<PartnerInvite[]>([]);
   const [draftTexts, setDraftTexts] = useState<StoreSiteTexts>(siteTexts);
   const [savingTexts, setSavingTexts] = useState(false);
+
+  // Category manager state
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatImage, setNewCatImage] = useState('');
+  const [uploadingCatImg, setUploadingCatImg] = useState(false);
+  const [savingCat, setSavingCat] = useState(false);
+  const [catError, setCatError] = useState('');
+  const [showInlineAddCat, setShowInlineAddCat] = useState(false);
+  const [inlineCatName, setInlineCatName] = useState('');
+  const catFileInputRef = useRef<HTMLInputElement | null>(null);
+  const updateCatFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [updatingCatTarget, setUpdatingCatTarget] = useState<{ id: string; name: string } | null>(null);
 
   // Admin ownership filter shared across Products, Orders & Customers
   const [adminFilter, setAdminFilter] = useState<'all' | 'partner1' | 'partner2'>('all');
@@ -194,9 +236,10 @@ export function AdminView({
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [prods, costMap, ords, finMap, userList, cps, ptSettings, admList, invList] =
+      const [prods, catList, costMap, ords, finMap, userList, cps, ptSettings, admList, invList] =
         await Promise.all([
           fetchAllProductsAdmin(),
+          fetchPublicCategories(),
           fetchProductCostsAdmin(),
           fetchAllOrdersAdmin(),
           fetchOrderFinancialsAdmin(),
@@ -207,6 +250,8 @@ export function AdminView({
           fetchPartnerInvites(),
         ]);
       setProducts(prods);
+      setCustomCategories(catList);
+      onCategoriesChanged(catList);
       setCosts(costMap);
       setOrders(ords);
       setFinancials(finMap);
@@ -218,6 +263,133 @@ export function AdminView({
     } finally {
       setLoading(false);
     }
+  };
+
+  const availableCategories = resolveCategoryNames(
+    CATEGORIES,
+    customCategories,
+    products.map((p) => p.category)
+  );
+
+  const handleAdminSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  const handleCopyStoreLink = async () => {
+    try {
+      await navigator.clipboard.writeText(STORE_SHARE_URL);
+      setCopiedStoreLink(true);
+      showNotice(`Copied ${STORE_SHARE_URL}`);
+      window.setTimeout(() => setCopiedStoreLink(false), 2600);
+    } catch {
+      showNotice(`Share this link with https:// — ${STORE_SHARE_URL}`);
+    }
+  };
+
+  const handleCategoryPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingCatImg(true);
+    setCatError('');
+    try {
+      const compressed = await compressProductImage(file);
+      setNewCatImage(compressed);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Could not process image.');
+    } finally {
+      setUploadingCatImg(false);
+    }
+  };
+
+  const handleUpdateExistingCategoryPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = updatingCatTarget;
+    setUpdatingCatTarget(null);
+    if (!file || !target) return;
+    setUploadingCatImg(true);
+    setCatError('');
+    try {
+      const compressed = await compressProductImage(file);
+      await saveCategoryAdmin(target.name, compressed, 100, target.id);
+      const updated = await fetchPublicCategories();
+      setCustomCategories(updated);
+      onCategoriesChanged(updated);
+      showNotice(`Updated photo for "${target.name}".`);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Could not update category photo.');
+    } finally {
+      setUploadingCatImg(false);
+    }
+  };
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = normalizeCategoryName(newCatName);
+    if (clean.length < 2) {
+      setCatError('Category name must be at least 2 characters.');
+      return;
+    }
+    setSavingCat(true);
+    setCatError('');
+    try {
+      await saveCategoryAdmin(clean, newCatImage, availableCategories.length + 1);
+      const updated = await fetchPublicCategories();
+      setCustomCategories(updated);
+      onCategoriesChanged(updated);
+      setNewCatName('');
+      setNewCatImage('');
+      showNotice(`Category "${clean}" added to storefront.`);
+    } catch (err) {
+      setCatError(err instanceof Error ? err.message : 'Could not save category.');
+    } finally {
+      setSavingCat(false);
+    }
+  };
+
+  const handleQuickAddCategoryInProduct = async () => {
+    const clean = normalizeCategoryName(inlineCatName);
+    if (clean.length < 2) {
+      showNotice('Enter at least 2 characters for the category name.');
+      return;
+    }
+    setSavingCat(true);
+    try {
+      await saveCategoryAdmin(clean, '', availableCategories.length + 1);
+      const updated = await fetchPublicCategories();
+      setCustomCategories(updated);
+      onCategoriesChanged(updated);
+      setProdCategory(clean);
+      setInlineCatName('');
+      setShowInlineAddCat(false);
+      showNotice(`Category "${clean}" added & selected.`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not add category.');
+    } finally {
+      setSavingCat(false);
+    }
+  };
+
+  const handleDeleteCategory = async (id: string, name: string) => {
+    const usedCount = products.filter(
+      (p) => (p.category || '').toLowerCase() === name.toLowerCase()
+    ).length;
+    if (usedCount > 0) {
+      setCatError(`Cannot delete "${name}" while ${usedCount} product(s) use it. Edit those products first.`);
+      return;
+    }
+    setCatError('');
+    await deleteCategoryAdmin(id);
+    const updated = await fetchPublicCategories();
+    setCustomCategories(updated);
+    onCategoriesChanged(updated);
+    showNotice(`Category "${name}" removed.`);
   };
 
   useEffect(() => {
@@ -676,7 +848,7 @@ export function AdminView({
     <div className="min-h-screen bg-[#FAF9F6] flex flex-col lg:flex-row">
       {/* Black Partner Sidebar / Mobile Header */}
       <aside className="bg-black text-white lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col">
-        <div className="p-5 flex items-center justify-between lg:flex-col lg:items-start gap-4 border-b border-white/10">
+        <div className="p-4 sm:p-5 flex items-center justify-between lg:flex-col lg:items-start gap-3 border-b border-white/10">
           <button
             type="button"
             onClick={onBackToStore}
@@ -685,9 +857,30 @@ export function AdminView({
           >
             <BrandLogo variant="admin" />
           </button>
-          <span className="text-[11px] uppercase tracking-widest text-[#DFBE6F]">
-            Partner Admin
-          </span>
+
+          <div className="flex items-center gap-2 lg:w-full lg:justify-between">
+            <span className="hidden sm:inline text-[11px] uppercase tracking-widest text-[#DFBE6F]">
+              Partner Admin
+            </span>
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 border border-white/20 text-[11px] text-white/85 hover:border-[#DFBE6F] hover:text-[#DFBE6F] cursor-pointer"
+              aria-label="View live storefront"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Store</span>
+            </button>
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={handleAdminSignOut}
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#9E2A2B] text-white text-[11px] font-semibold hover:bg-[#b53334] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{signingOut ? '...' : 'Sign Out'}</span>
+            </button>
+          </div>
         </div>
 
         <nav className="flex lg:flex-col overflow-x-auto p-2 lg:p-3 gap-1">
@@ -695,6 +888,7 @@ export function AdminView({
             [
               { id: 'overview', label: 'Overview' },
               { id: 'products', label: `Products (${products.length})` },
+              { id: 'categories', label: `Categories (${availableCategories.length})` },
               { id: 'orders', label: `Orders (${orders.length})` },
               { id: 'customers', label: `Customers (${customers.length})` },
               { id: 'texts', label: 'Site Texts' },
@@ -726,6 +920,15 @@ export function AdminView({
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>View Live Storefront</span>
+          </button>
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={handleAdminSignOut}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 border border-white/20 text-xs font-semibold text-white hover:bg-[#9E2A2B] hover:border-[#9E2A2B] transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>{signingOut ? 'Signing Out...' : 'Sign Out'}</span>
           </button>
         </div>
       </aside>
@@ -985,16 +1188,44 @@ export function AdminView({
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 tabular-nums">
                       <div>
-                        <label className="block text-xs font-medium mb-1">Category</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-xs font-medium">Category</label>
+                          <button
+                            type="button"
+                            onClick={() => setShowInlineAddCat((v) => !v)}
+                            className="text-[11px] font-semibold text-[#A68232] hover:underline cursor-pointer"
+                          >
+                            {showInlineAddCat ? 'Close' : '+ Add Category'}
+                          </button>
+                        </div>
                         <select
                           value={prodCategory}
                           onChange={(e) => setProdCategory(e.target.value as ProductCategory)}
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         >
-                          {CATEGORIES.map((c) => (
+                          {availableCategories.map((c) => (
                             <option key={c} value={c}>{c}</option>
                           ))}
                         </select>
+                        {showInlineAddCat && (
+                          <div className="mt-2 flex gap-1.5">
+                            <input
+                              value={inlineCatName}
+                              onChange={(e) => setInlineCatName(e.target.value)}
+                              placeholder="e.g., Dupattas"
+                              maxLength={40}
+                              className="flex-1 min-w-0 border border-[#C9A24B] px-2.5 py-1.5 text-xs focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingCat}
+                              onClick={handleQuickAddCategoryInProduct}
+                              className="px-2.5 py-1.5 bg-black text-white text-[11px] font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer shrink-0 disabled:opacity-60"
+                            >
+                              Add
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1">Selling Price (₹)</label>
@@ -1389,6 +1620,187 @@ export function AdminView({
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+
+            {/* CATEGORIES MANAGER */}
+            {tab === 'categories' && (
+              <div className="space-y-6 max-w-4xl">
+                <div className="pb-5 border-b border-[#E6E2DA]">
+                  <h1 className="font-display text-3xl font-semibold text-[#111111]">
+                    Store Categories
+                  </h1>
+                  <p className="text-xs text-[#5C564E] mt-1">
+                    Add new shopping categories and upload an optional thumbnail photo from your Gallery or Files. New categories appear immediately on the storefront and in the Add Product dropdown.
+                  </p>
+                </div>
+
+                {/* Add Category Form */}
+                <form
+                  onSubmit={handleAddCategory}
+                  className="bg-white border border-[#E6E2DA] p-5 sm:p-6 space-y-4"
+                >
+                  <h2 className="font-display text-2xl text-[#111111] flex items-center gap-2">
+                    <Tag className="w-5 h-5 text-[#A68232]" />
+                    <span>Add New Category</span>
+                  </h2>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
+                    <div className="sm:col-span-6">
+                      <label className="block text-xs font-medium mb-1">Category Name *</label>
+                      <input
+                        required
+                        minLength={2}
+                        maxLength={40}
+                        value={newCatName}
+                        onChange={(e) => setNewCatName(e.target.value)}
+                        placeholder="e.g., Dupattas, Gowns, Kids Wear"
+                        className="w-full border border-[#E6E2DA] px-3 py-2.5 text-sm focus:outline-none focus:border-[#111111]"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-medium mb-1">
+                        Category Photo (Optional)
+                      </label>
+                      <button
+                        type="button"
+                        disabled={uploadingCatImg}
+                        onClick={() => catFileInputRef.current?.click()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-[#DCD6CC] bg-[#FAF9F6] text-xs font-medium hover:border-[#111111] cursor-pointer disabled:opacity-60"
+                      >
+                        <ImagePlus className="w-4 h-4 text-[#A68232]" />
+                        <span>
+                          {uploadingCatImg
+                            ? 'Optimizing...'
+                            : newCatImage
+                            ? 'Change Photo'
+                            : 'Upload from Gallery'}
+                        </span>
+                      </button>
+                      <input
+                        ref={catFileInputRef}
+                        type="file"
+                        accept="image/jpeg,image/jpg,image/png,image/webp"
+                        onChange={handleCategoryPhotoPick}
+                        className="hidden"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={savingCat || uploadingCatImg}
+                        className="w-full py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        {savingCat ? 'Adding...' : 'Add'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {newCatImage && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <img
+                        src={newCatImage}
+                        alt="New category preview"
+                        className="w-14 h-14 rounded-lg object-cover object-top border border-[#C9A24B]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewCatImage('')}
+                        className="text-xs text-[#9E2A2B] hover:underline cursor-pointer"
+                      >
+                        Remove photo
+                      </button>
+                    </div>
+                  )}
+
+                  {catError && (
+                    <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                      {catError}
+                    </p>
+                  )}
+                </form>
+
+                {/* Hidden file input for updating existing category thumbnail */}
+                <input
+                  ref={updateCatFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/jpg,image/png,image/webp"
+                  onChange={handleUpdateExistingCategoryPhoto}
+                  className="hidden"
+                />
+
+                {/* Existing Categories Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {availableCategories.map((catName) => {
+                    const slug = slugifyCategoryId(catName);
+                    const customDoc = customCategories.find(
+                      (c) => c.name.toLowerCase() === catName.toLowerCase()
+                    );
+                    const isDefault = CATEGORIES.some(
+                      (d) => d.toLowerCase() === catName.toLowerCase()
+                    );
+                    const productCount = products.filter(
+                      (p) => (p.category || '').toLowerCase() === catName.toLowerCase()
+                    ).length;
+                    const firstProdImg = products.find(
+                      (p) => (p.category || '').toLowerCase() === catName.toLowerCase()
+                    )?.imageUrl;
+                    const thumbSrc =
+                      customDoc?.imageUrl ||
+                      CATEGORY_THUMBNAILS[catName] ||
+                      firstProdImg ||
+                      BRAND_LOGO_URL;
+
+                    return (
+                      <div
+                        key={catName}
+                        className="bg-white border border-[#E6E2DA] p-4 flex items-center gap-3.5"
+                      >
+                        <div className="w-16 h-16 rounded-lg overflow-hidden bg-black shrink-0 border border-[#E6E2DA]">
+                          <img
+                            src={thumbSrc}
+                            alt={catName}
+                            className={`w-full h-full ${
+                              thumbSrc === BRAND_LOGO_URL
+                                ? 'object-contain p-1'
+                                : 'object-cover object-top'
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-[#111111] truncate">
+                            {catName}
+                          </div>
+                          <div className="text-[11px] text-[#5C564E] mt-0.5 tabular-nums">
+                            {productCount} product{productCount === 1 ? '' : 's'}
+                            {isDefault ? ' · Built-in' : ' · Custom'}
+                          </div>
+                          <div className="flex items-center gap-3 mt-2 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUpdatingCatTarget({ id: customDoc?.id || slug, name: catName });
+                                updateCatFileInputRef.current?.click();
+                              }}
+                              className="text-[#A68232] font-medium hover:underline cursor-pointer"
+                            >
+                              {customDoc?.imageUrl ? 'Change Photo' : 'Add Photo'}
+                            </button>
+                            {!isDefault && customDoc && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCategory(customDoc.id, catName)}
+                                className="text-[#9E2A2B] hover:underline cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2177,6 +2589,36 @@ export function AdminView({
                   <h1 className="font-display text-3xl font-semibold text-[#111111]">
                     Store &amp; Partner Settings
                   </h1>
+                </div>
+
+                {/* Shareable Store Link Card (Always includes https:// so WhatsApp shows the rich preview card) */}
+                <div className="bg-black text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-[11px] uppercase tracking-widest text-[#DFBE6F]">
+                      WhatsApp &amp; Instagram Share Link
+                    </p>
+                    <p className="text-sm font-mono truncate">{STORE_SHARE_URL}</p>
+                    <p className="text-[11px] text-white/70">
+                      Always include <span className="text-[#DFBE6F] font-mono">https://</span> when pasting in WhatsApp so the Fashion 612 logo card and title preview appear automatically.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyStoreLink}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#C9A24B] text-black text-xs font-semibold hover:bg-[#DFBE6F] transition-colors cursor-pointer shrink-0"
+                  >
+                    {copiedStoreLink ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="w-4 h-4" />
+                        <span>Copy Share Link</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 {/* Public Storefront Config */}

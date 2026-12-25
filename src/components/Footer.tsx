@@ -1,6 +1,7 @@
-import { ExternalLink, Instagram, MessageCircle, Youtube } from 'lucide-react';
+import { useState } from 'react';
+import { Check, ExternalLink, Instagram, MessageCircle, Share2, Youtube } from 'lucide-react';
 import { AppView, ProductCategory, StorePublicConfig, StoreSiteTexts } from '../types';
-import { CATEGORIES } from '../constants';
+import { CATEGORIES, STORE_SHARE_URL } from '../constants';
 import {
   buildWhatsAppDirectUrl,
   normalizeInstagramUrl,
@@ -11,6 +12,7 @@ import { BrandLogo } from './BrandLogo';
 interface FooterProps {
   config: StorePublicConfig;
   siteTexts: StoreSiteTexts;
+  categories?: ProductCategory[];
   onNavigate: (view: AppView) => void;
   onSelectCategory: (cat: ProductCategory | 'All') => void;
 }
@@ -18,9 +20,35 @@ interface FooterProps {
 export function Footer({
   config,
   siteTexts,
+  categories,
   onNavigate,
   onSelectCategory,
 }: FooterProps) {
+  const [copiedLink, setCopiedLink] = useState(false);
+  const categoryList = categories && categories.length > 0 ? categories : CATEGORIES;
+
+  const handleShareStore = async () => {
+    const shareData = {
+      title: 'Fashion 612 — Curated Indian Fashion',
+      text: 'Shop curated kurtis, sarees, lehengas, co-ord sets & menswear at Fashion 612.',
+      url: STORE_SHARE_URL,
+    };
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch {
+        // Fallback to copy below if cancelled or unsupported
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(STORE_SHARE_URL);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2400);
+    } catch {
+      // ignore
+    }
+  };
   const defaultWaUrl = buildWhatsAppDirectUrl(
     config.whatsappNumber,
     'Hi Fashion 612! I have a question about your collection.'
@@ -153,6 +181,26 @@ export function Footer({
                 )}
               </div>
             )}
+
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={handleShareStore}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-white/20 text-[11px] font-medium text-white/85 hover:border-[#DFBE6F] hover:text-[#DFBE6F] transition-colors cursor-pointer"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#DFBE6F]" />
+                    <span>Link Copied ({STORE_SHARE_URL})</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share Store Link</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <div className="md:col-span-3">
@@ -169,7 +217,7 @@ export function Footer({
                   All Pieces
                 </button>
               </li>
-              {CATEGORIES.map((cat) => (
+              {categoryList.map((cat) => (
                 <li key={cat}>
                   <button
                     type="button"

@@ -14,10 +14,13 @@ import {
   isValidIndianPhone,
   isValidIndianPincode,
   isValidTrackingCode,
+  normalizeCategoryName,
   normalizeInstagramUrl,
   normalizePhoneDigits,
   normalizeSafeExternalUrl,
+  resolveCategoryNames,
   sanitizeSpreadsheetCell,
+  slugifyCategoryId,
 } from './commerce';
 import { CartItem, Coupon } from '../types';
 
@@ -220,4 +223,18 @@ test('generateTrackingCode produces unique valid tracking codes without duplicat
     seen.add(code);
   }
   assert.equal(isValidTrackingCode('INVALID-CODE'), false);
+});
+
+test('category helpers normalize, slugify, and deduplicate dynamic categories', () => {
+  assert.equal(normalizeCategoryName('  Festive   Dupattas  '), 'Festive Dupattas');
+  assert.equal(slugifyCategoryId('Co-ord Sets!'), 'co-ord-sets');
+  assert.equal(slugifyCategoryId('Kids Wear 2026'), 'kids-wear-2026');
+  assert.deepEqual(
+    resolveCategoryNames(
+      ['Kurtis', 'Sarees'],
+      [{ name: 'sarees' }, { name: 'Dupattas' }],
+      ['Gowns', 'dupattas']
+    ),
+    ['Kurtis', 'Sarees', 'Dupattas', 'Gowns']
+  );
 });

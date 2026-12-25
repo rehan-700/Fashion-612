@@ -34,6 +34,7 @@ import {
   Product,
   ProductCost,
   Review,
+  StoreCategory,
   StorePublicConfig,
   StoreSiteTexts,
   UserProfile,
@@ -44,6 +45,8 @@ import {
   generateTrackingCode,
   isSafeImageUrl,
   isValidTrackingCode,
+  normalizeCategoryName,
+  slugifyCategoryId,
 } from '../utils/commerce';
 
 // -----------------------------------------------------------------------------
@@ -224,6 +227,72 @@ export async function savePartnerSettings(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Storefront Categories (Public Read, Admin Write)
+// -----------------------------------------------------------------------------
+export async function fetchPublicCategories(): Promise<StoreCategory[]> {
+  try {
+    const q = query(collection(db, 'categories'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<StoreCategory, 'id'>) }))
+      .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCategoryAdmin(
+  name: string,
+  imageUrl = '',
+  sortOrder = 100,
+  existingId?: string
+): Promise<StoreCategory> {
+  const cleanName = normalizeCategoryName(name);
+  if (cleanName.length < 2) {
+    throw new Error('Category name must be at least 2 characters.');
+  }
+  const id = existingId || slugifyCategoryId(cleanName);
+  const cleanImg = (imageUrl || '').trim();
+  if (cleanImg && !isSafeImageUrl(cleanImg)) {
+    throw new Error('Please upload a valid JPG, PNG, or WebP category photo.');
+  }
+  const path = `categories/${id}`;
+  try {
+    const ref = doc(db, 'categories', id);
+    const existingSnap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      id,
+      name: cleanName,
+      sortOrder: Math.max(0, Math.min(1000, Math.round(Number(sortOrder) || 0))),
+      ...(cleanImg ? { imageUrl: cleanImg } : { imageUrl: '' }),
+      updatedAt: serverTimestamp(),
+    };
+    if (existingSnap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+    }
+    return {
+      id,
+      name: cleanName,
+      imageUrl: cleanImg,
+      sortOrder: Number(payload.sortOrder),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
+  const path = `categories/${categoryId}`;
+  try {
+    await deleteDoc(doc(db, 'categories', categoryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

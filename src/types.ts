@@ -1,9 +1,13 @@
-export type ProductCategory =
-  | 'Kurtis'
-  | 'Sarees'
-  | 'Lehengas'
-  | 'Co-ord Sets'
-  | 'Menswear';
+export type ProductCategory = string;
+
+export interface StoreCategory {
+  id: string;
+  name: string;
+  imageUrl?: string;
+  sortOrder?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
 
 export type OrderStatus =
   | 'placed'

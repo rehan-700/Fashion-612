@@ -77,7 +77,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'id', 64)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 32
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
-        && data.category is string && data.category in ['Kurtis', 'Sarees', 'Lehengas', 'Co-ord Sets', 'Menswear']
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 40
         && data.description is string && data.description.size() >= 2 && data.description.size() <= 1500
         && isValidOptionalString(data, 'fabric', 120)
         && isValidOptionalString(data, 'care', 200)
@@ -96,6 +96,17 @@ service cloud.firestore {
         && data.active is bool
         && (!( 'ratingAvg' in data ) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
         && (!( 'ratingCount' in data ) || (data.ratingCount is number && data.ratingCount >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, categoryId) {
+      return data.keys().hasAll(['id', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'imageUrl', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == categoryId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 40
+        && (!( 'imageUrl' in data ) || data.imageUrl == '' || isSafeImageUrl(data.imageUrl))
+        && (!( 'sortOrder' in data ) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -339,6 +350,21 @@ service cloud.firestore {
         allow delete: if isValidId(productId) && isValidId(reviewId)
           && (isOwner(existing().userId) || isAdmin());
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Storefront Categories (Public Read, Admin Write)
+    // -------------------------------------------------------------------------
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming(), categoryId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
     }
 
     // -------------------------------------------------------------------------
