@@ -57,8 +57,10 @@ import {
   calculateCouponDiscount,
   cleanRealPhone,
   emailToInviteId,
+  formatWhatsAppDigits,
   generateTrackingCode,
   isSafeImageUrl,
+  isValidIsoDate,
   isValidTrackingCode,
   MAX_PRODUCT_SIZES,
   normalizeCategoryName,
@@ -178,12 +180,23 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
       const safeAnnouncement = /upi/i.test(cleanedAnnouncement)
         ? DEFAULT_STORE_CONFIG.announcement
         : cleanedAnnouncement || DEFAULT_STORE_CONFIG.announcement;
+      const p1Digits = formatWhatsAppDigits(merged.partnerOnePhone);
+      const p2Digits = formatWhatsAppDigits(merged.partnerTwoPhone);
+      const waDigits = formatWhatsAppDigits(merged.whatsappNumber) || p1Digits;
+      const hiddenCats = Array.isArray(merged.hiddenCategories)
+        ? merged.hiddenCategories
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => normalizeCategoryName(x).toLowerCase())
+            .filter(Boolean)
+            .slice(0, 50)
+        : [];
       return {
         ...merged,
         announcement: safeAnnouncement,
-        whatsappNumber: cleanRealPhone(merged.whatsappNumber),
-        partnerOnePhone: cleanRealPhone(merged.partnerOnePhone),
-        partnerTwoPhone: cleanRealPhone(merged.partnerTwoPhone),
+        whatsappNumber: waDigits,
+        partnerOnePhone: p1Digits,
+        partnerTwoPhone: p2Digits,
+        hiddenCategories: hiddenCats,
       };
     }
     return DEFAULT_STORE_CONFIG;
@@ -196,9 +209,19 @@ export async function saveStorePublicConfig(
   config: Omit<StorePublicConfig, 'updatedAt'>
 ): Promise<void> {
   const path = 'storeConfig/public';
-  const cleanP1 = cleanRealPhone(config.partnerOnePhone).slice(0, 20);
-  const cleanWa = (cleanRealPhone(config.whatsappNumber) || cleanP1).slice(0, 20);
-  const cleanP2 = cleanRealPhone(config.partnerTwoPhone).slice(0, 20);
+  const cleanP1 = (formatWhatsAppDigits(config.partnerOnePhone) || cleanRealPhone(config.partnerOnePhone)).slice(0, 20);
+  const cleanWa = (formatWhatsAppDigits(config.whatsappNumber) || cleanRealPhone(config.whatsappNumber) || cleanP1).slice(0, 20);
+  const cleanP2 = (formatWhatsAppDigits(config.partnerTwoPhone) || cleanRealPhone(config.partnerTwoPhone)).slice(0, 20);
+  const hiddenCats = Array.isArray(config.hiddenCategories)
+    ? Array.from(
+        new Set(
+          config.hiddenCategories
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => normalizeCategoryName(x).toLowerCase())
+            .filter(Boolean)
+        )
+      ).slice(0, 50)
+    : [];
   try {
     await setDoc(doc(db, 'storeConfig', 'public'), {
       whatsappNumber: cleanWa,
@@ -223,6 +246,7 @@ export async function saveStorePublicConfig(
       ),
       codEnabled: config.codEnabled !== false,
       onlinePaymentsEnabled: Boolean(config.onlinePaymentsEnabled),
+      hiddenCategories: hiddenCats,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -311,8 +335,8 @@ export async function fetchPartnerSettings(): Promise<PartnerSettings> {
       return {
         ...DEFAULT_PARTNER_SETTINGS,
         ...data,
-        partnerOnePhone: cleanRealPhone(data.partnerOnePhone),
-        partnerTwoPhone: cleanRealPhone(data.partnerTwoPhone),
+        partnerOnePhone: formatWhatsAppDigits(data.partnerOnePhone) || cleanRealPhone(data.partnerOnePhone),
+        partnerTwoPhone: formatWhatsAppDigits(data.partnerTwoPhone) || cleanRealPhone(data.partnerTwoPhone),
       };
     }
     return DEFAULT_PARTNER_SETTINGS;
@@ -331,11 +355,11 @@ export async function savePartnerSettings(
     await setDoc(doc(db, 'storeConfig', 'partners'), {
       partnerOneName: settings.partnerOneName.slice(0, 80),
       partnerOneEmail: settings.partnerOneEmail.trim().toLowerCase().slice(0, 160),
-      partnerOnePhone: cleanRealPhone(settings.partnerOnePhone).slice(0, 20),
+      partnerOnePhone: (formatWhatsAppDigits(settings.partnerOnePhone) || cleanRealPhone(settings.partnerOnePhone)).slice(0, 20),
       partnerOneSplit: splitOne,
       partnerTwoName: settings.partnerTwoName.slice(0, 80),
       partnerTwoEmail: settings.partnerTwoEmail.trim().toLowerCase().slice(0, 160),
-      partnerTwoPhone: cleanRealPhone(settings.partnerTwoPhone).slice(0, 20),
+      partnerTwoPhone: (formatWhatsAppDigits(settings.partnerTwoPhone) || cleanRealPhone(settings.partnerTwoPhone)).slice(0, 20),
       partnerTwoSplit: splitTwo,
       updatedAt: serverTimestamp(),
     });
@@ -359,9 +383,9 @@ export async function syncPartnerContactOnProducts(
   }>
 ): Promise<number> {
   const p1Name = (contacts.partnerOneName || 'Partner 1').trim().slice(0, 80);
-  const p1Phone = cleanRealPhone(contacts.partnerOnePhone).slice(0, 20);
+  const p1Phone = (formatWhatsAppDigits(contacts.partnerOnePhone) || cleanRealPhone(contacts.partnerOnePhone)).slice(0, 20);
   const p2Name = (contacts.partnerTwoName || 'Partner 2').trim().slice(0, 80);
-  const p2Phone = cleanRealPhone(contacts.partnerTwoPhone).slice(0, 20);
+  const p2Phone = (formatWhatsAppDigits(contacts.partnerTwoPhone) || cleanRealPhone(contacts.partnerTwoPhone)).slice(0, 20);
 
   const stale = existingProducts.filter((p) => {
     const isP2 = p.uploadedByAdminId === 'partner2';
@@ -685,6 +709,12 @@ export async function saveProductAdmin(
         sizeChart: (product.sizeChart || '').trim().slice(0, 1500),
         packContents: (product.packContents || '').trim().slice(0, 200),
         dispatchTime: (product.dispatchTime || '').trim().slice(0, 120),
+        maxDeliveryDays: Math.max(
+          0,
+          Math.min(90, Math.round(Number(product.maxDeliveryDays) || 0))
+        ),
+        deliveryMode: product.deliveryMode === 'manual' ? 'manual' : 'auto',
+        deliveryDate: isValidIsoDate(product.deliveryDate) ? product.deliveryDate : '',
         returnPolicy: (product.returnPolicy || '').trim().slice(0, 300),
         color: cleanColors[0] || '',
         colors: cleanColors,
@@ -912,6 +942,29 @@ export async function setProductStatusAdmin(
       status,
       active: status === 'published',
       archived: status === 'hidden',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateProductDeliveryAdmin(
+  productId: string,
+  delivery: {
+    maxDeliveryDays?: number;
+    deliveryMode: 'auto' | 'manual';
+    deliveryDate?: string;
+  }
+): Promise<void> {
+  const path = `products/${productId}`;
+  const cleanDays = Math.max(0, Math.min(90, Math.round(Number(delivery.maxDeliveryDays) || 0)));
+  const cleanDate = isValidIsoDate(delivery.deliveryDate) ? delivery.deliveryDate : '';
+  try {
+    await updateDoc(doc(db, 'products', productId), {
+      maxDeliveryDays: cleanDays,
+      deliveryMode: delivery.deliveryMode === 'manual' ? 'manual' : 'auto',
+      deliveryDate: cleanDate,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

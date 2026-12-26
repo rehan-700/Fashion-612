@@ -23,6 +23,8 @@ import { Product, Review, StorePublicConfig } from '../types';
 import {
   buildWhatsAppProductUrl,
   calculateDiscountPercent,
+  computeProductDeliveryInfo,
+  formatIndianPhoneDisplay,
   formatINR,
   isValidIndianPincode,
   parseSizeChartRows,
@@ -148,6 +150,8 @@ export function ProductDetailModal({
 
   const discountPct = calculateDiscountPercent(product.mrp, product.price);
   const publicCode = product.productCode || product.sku;
+  const deliveryEstimate = computeProductDeliveryInfo(product);
+  const formattedPartnerPhone = formatIndianPhoneDisplay(liveContact.phone);
 
   const handleAdd = () => {
     if (outOfStock) return;
@@ -614,7 +618,7 @@ export function ProductDetailModal({
               {product.uploadedByAdminId && (
                 <p className="text-[11px] text-[#5C564E] text-center mb-5">
                   Managed by <span className="font-medium text-[#111111]">{liveContact.name}</span>
-                  {liveContact.phone ? ` · ${liveContact.phone}` : ''}
+                  {formattedPartnerPhone ? ` · ${formattedPartnerPhone}` : ''}
                 </p>
               )}
 
@@ -629,6 +633,16 @@ export function ProductDetailModal({
                   </div>
                 ))}
               </dl>
+
+              {deliveryEstimate && (
+                <div className="flex items-start gap-2.5 bg-[#FFF9ED] border border-[#C9A24B]/40 p-3 text-xs text-[#3B3630] mb-3">
+                  <Truck className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-[#111111]">{deliveryEstimate.headline}</p>
+                    <p className="text-[11px] text-[#5C564E] mt-0.5">{deliveryEstimate.subline}</p>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-start gap-2.5 bg-[#F3F1EC] p-3 text-xs text-[#3B3630] mb-5">
                 <RotateCcw className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
@@ -674,7 +688,7 @@ export function ProductDetailModal({
                 </div>
                 {pinStatus === 'ok' && (
                   <p className="text-xs text-[#2D6A4F] mt-1.5">
-                    Delivery available to {pin}. Estimated arrival in 4–7 business days · Cash on Delivery Available.
+                    Delivery available to {pin}. {deliveryEstimate ? `${deliveryEstimate.headline} · ` : 'Estimated arrival in 4–7 business days · '}Cash on Delivery Available.
                   </p>
                 )}
                 {pinStatus === 'invalid' && (

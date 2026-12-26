@@ -4,6 +4,8 @@ import { AppView, LegalPageId, ProductCategory, StorePublicConfig, StoreSiteText
 import { CATEGORIES, STORE_SHARE_URL } from '../constants';
 import {
   buildWhatsAppDirectUrl,
+  formatIndianPhoneDisplay,
+  formatWhatsAppDigits,
   normalizeInstagramUrl,
   normalizeSafeExternalUrl,
 } from '../utils/commerce';
@@ -69,21 +71,24 @@ export function Footer({
   if (p1Url) {
     contactLinks.push({
       label: config.partnerOneName || 'Partner 1',
-      phone: config.partnerOnePhone || '',
+      phone: formatIndianPhoneDisplay(config.partnerOnePhone),
       href: p1Url,
     });
   }
-  if (p2Url && (config.partnerTwoPhone || '').replace(/\D/g, '') !== (config.partnerOnePhone || '').replace(/\D/g, '')) {
+  if (
+    p2Url &&
+    formatWhatsAppDigits(config.partnerTwoPhone) !== formatWhatsAppDigits(config.partnerOnePhone)
+  ) {
     contactLinks.push({
       label: config.partnerTwoName || 'Partner 2',
-      phone: config.partnerTwoPhone || '',
+      phone: formatIndianPhoneDisplay(config.partnerTwoPhone),
       href: p2Url,
     });
   }
   if (contactLinks.length === 0 && defaultWaUrl) {
     contactLinks.push({
       label: 'WhatsApp Support',
-      phone: config.whatsappNumber,
+      phone: formatIndianPhoneDisplay(config.whatsappNumber),
       href: defaultWaUrl,
     });
   }

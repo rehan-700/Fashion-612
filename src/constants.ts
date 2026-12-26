@@ -104,6 +104,7 @@ export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
   freeShippingThreshold: 999,
   codEnabled: true,
   onlinePaymentsEnabled: false,
+  hiddenCategories: [],
 };
 
 export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {

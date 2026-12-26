@@ -260,9 +260,10 @@ function FashionStoreApp() {
       resolveCategoryNames(
         CATEGORIES,
         customCategories,
-        products.map((p) => p.category)
+        products.map((p) => p.category),
+        storeConfig.hiddenCategories || []
       ),
-    [customCategories, products]
+    [customCategories, products, storeConfig.hiddenCategories]
   );
 
   // Sync activeCategory when route is /category/:slug or /

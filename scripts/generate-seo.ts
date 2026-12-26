@@ -16,6 +16,7 @@ import {
   buildProductPath,
   getProductSlug,
 } from '../src/utils/router';
+import { resolveCategoryNames } from '../src/utils/commerce';
 import type { LegalPageId, Product } from '../src/types';
 
 const PROJECT_ID = 'skillful-fragment-mtj8l';
@@ -223,6 +224,20 @@ async function fetchCollection(name: string): Promise<Array<Record<string, unkno
   return (json.documents || []).map(docToObject);
 }
 
+async function fetchPublicHiddenCategories(): Promise<string[]> {
+  try {
+    const res = await fetch(`${FIRESTORE_REST_BASE}/storeConfig/public`);
+    if (!res.ok) return [];
+    const doc = (await res.json()) as { fields?: Record<string, FirestoreValue> };
+    const obj = docToObject({ name: 'storeConfig/public', fields: doc.fields });
+    return Array.isArray(obj.hiddenCategories)
+      ? obj.hiddenCategories.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 async function main() {
   const indexHtmlPath = path.join(DIST_DIR, 'index.html');
   if (!fs.existsSync(indexHtmlPath)) {
@@ -236,20 +251,24 @@ async function main() {
   try {
     const rawProds = await fetchPublishedProducts();
     liveProducts = rawProds.filter((p) => isCustomerVisibleProduct(p));
-    const catSet = new Set(categoryNames);
-    liveProducts.forEach((p) => {
-      if (p.category) catSet.add(p.category);
-    });
+    const defaultCats = ['Kurtis', 'Sarees', 'Lehengas', 'Co-ord Sets', 'Menswear'];
+    const hiddenCategories = await fetchPublicHiddenCategories();
+    let customCats: Array<{ name: string }> = [];
     try {
       const rawCats = await fetchCollection('categories');
-      rawCats.forEach((c) => {
-        if (typeof c.name === 'string' && c.name.trim()) catSet.add(c.name.trim());
-      });
+      customCats = rawCats
+        .map((c) => (typeof c.name === 'string' && c.name.trim() ? { name: c.name.trim() } : null))
+        .filter((c): c is { name: string } => c !== null);
     } catch {
       // Categories collection may restrict unauthenticated REST listing; use defaults + product categories.
     }
-    categoryNames = Array.from(catSet);
-    console.log(`[SEO] Fetched ${liveProducts.length} published products & ${categoryNames.length} categories.`);
+    categoryNames = resolveCategoryNames(
+      defaultCats,
+      customCats,
+      liveProducts.map((p) => p.category || ''),
+      hiddenCategories
+    );
+    console.log(`[SEO] Fetched ${liveProducts.length} published products & ${categoryNames.length} categories (${hiddenCategories.length} hidden).`);
   } catch (err) {
     console.warn('[SEO] Could not fetch live Firestore catalog during build; generating base SEO shell only.', err);
   }

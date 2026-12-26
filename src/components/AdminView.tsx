@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Boxes,
+  Calendar,
   Check,
   Copy,
   Database,
@@ -20,6 +21,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Truck,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -60,12 +62,19 @@ import {
   UserProfile,
 } from '../types';
 import {
+  addDaysToIsoDate,
+  buildWhatsAppDirectUrl,
   buildWhatsAppStatusUrl,
   calculatePartnerSplit,
   cleanRealPhone,
+  computeProductDeliveryInfo,
   formatFriendlyError,
+  formatIndianPhoneDisplay,
   formatINR,
+  formatWhatsAppDigits,
   generateTrackingCode,
+  getTodayISTIso,
+  isValidIsoDate,
   MAX_PRODUCT_SIZES,
   normalizeCategoryName,
   parseManualSizes,
@@ -131,6 +140,7 @@ import {
   syncPartnerContactOnProducts,
   toggleProductOOSAdmin,
   updateOrderAdmin,
+  updateProductDeliveryAdmin,
 } from '../services/store';
 import { BrandLogo } from './BrandLogo';
 
@@ -200,6 +210,8 @@ export function AdminView({
   const [uploadingCatImg, setUploadingCatImg] = useState(false);
   const [savingCat, setSavingCat] = useState(false);
   const [catError, setCatError] = useState('');
+  const [confirmDeleteCat, setConfirmDeleteCat] = useState<string | null>(null);
+  const [deletingCat, setDeletingCat] = useState(false);
   const [showInlineAddCat, setShowInlineAddCat] = useState(false);
   const [inlineCatName, setInlineCatName] = useState('');
   const [inlineCatError, setInlineCatError] = useState('');
@@ -240,6 +252,10 @@ export function AdminView({
   const [prodSizeChart, setProdSizeChart] = useState('');
   const [prodPackContents, setProdPackContents] = useState('');
   const [prodDispatchTime, setProdDispatchTime] = useState('');
+  const [prodMaxDeliveryDays, setProdMaxDeliveryDays] = useState('5');
+  const [prodDeliveryMode, setProdDeliveryMode] = useState<'auto' | 'manual'>('auto');
+  const [prodDeliveryDate, setProdDeliveryDate] = useState('');
+  const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
   const [prodReturnPolicy, setProdReturnPolicy] = useState('');
   const [prodColor, setProdColor] = useState('');
   const [prodColorsText, setProdColorsText] = useState('');
@@ -346,7 +362,8 @@ export function AdminView({
   const availableCategories = resolveCategoryNames(
     CATEGORIES,
     customCategories,
-    products.map((p) => p.category)
+    products.map((p) => p.category),
+    storeConfig.hiddenCategories || []
   );
 
   const handleAdminSignOut = async () => {
@@ -376,7 +393,7 @@ export function AdminView({
     setUploadingCatImg(true);
     setCatError('');
     try {
-      const compressed = await compressProductImage(file);
+      const compressed = await compressProductImage(file, 260_000);
       setNewCatImage(compressed);
     } catch (err) {
       setCatError(formatFriendlyError(err, 'Could not process image.'));
@@ -394,7 +411,7 @@ export function AdminView({
     setUploadingCatImg(true);
     setCatError('');
     try {
-      const compressed = await compressProductImage(file);
+      const compressed = await compressProductImage(file, 260_000);
       await saveCategoryAdmin(target.name, compressed, 100, target.id);
       const updated = await fetchPublicCategories();
       setCustomCategories(updated);
@@ -405,6 +422,16 @@ export function AdminView({
     } finally {
       setUploadingCatImg(false);
     }
+  };
+
+  const unhideCategoryIfNeeded = async (cleanName: string) => {
+    const lower = cleanName.toLowerCase();
+    const curHidden = storeConfig.hiddenCategories || [];
+    if (!curHidden.includes(lower)) return;
+    const nextHidden = curHidden.filter((h) => h !== lower);
+    const updatedCfg: StorePublicConfig = { ...storeConfig, hiddenCategories: nextHidden };
+    await saveStorePublicConfig(updatedCfg);
+    onStoreConfigChanged(updatedCfg);
   };
 
   const handleAddCategory = async (e: React.FormEvent) => {
@@ -421,6 +448,7 @@ export function AdminView({
     setSavingCat(true);
     setCatError('');
     try {
+      await unhideCategoryIfNeeded(clean);
       await saveCategoryAdmin(clean, newCatImage, availableCategories.length + 1);
       const updated = await fetchPublicCategories();
       setCustomCategories(updated);
@@ -455,6 +483,7 @@ export function AdminView({
     setSavingCat(true);
     setInlineCatError('');
     try {
+      await unhideCategoryIfNeeded(clean);
       await saveCategoryAdmin(clean, '', availableCategories.length + 1);
       const updated = await fetchPublicCategories();
       setCustomCategories(updated);
@@ -470,23 +499,44 @@ export function AdminView({
     }
   };
 
-  const handleDeleteCategory = async (id: string, name: string) => {
+  const handleDeleteCategory = async (name: string, customDocId?: string) => {
     const usedCount = products.filter(
       (p) => (p.category || '').toLowerCase() === name.toLowerCase()
     ).length;
     if (usedCount > 0) {
-      setCatError(`Cannot delete "${name}" while ${usedCount} product(s) use it. Edit those products first.`);
+      setCatError(`Cannot delete "${name}" while ${usedCount} product(s) use it. Move or delete those products first.`);
+      setConfirmDeleteCat(null);
       return;
     }
+    setDeletingCat(true);
     setCatError('');
     try {
-      await deleteCategoryAdmin(id);
+      const lower = normalizeCategoryName(name).toLowerCase();
+      const isDefault = CATEGORIES.some((d) => d.toLowerCase() === lower);
+
+      // Delete Firestore category document if one exists (custom or overridden built-in photo doc)
+      if (customDocId) {
+        await deleteCategoryAdmin(customDocId);
+      }
+
+      // If it is a built-in category, record it in hiddenCategories so it never reappears on reload
+      if (isDefault) {
+        const curHidden = storeConfig.hiddenCategories || [];
+        const nextHidden = Array.from(new Set([...curHidden, lower]));
+        const updatedCfg: StorePublicConfig = { ...storeConfig, hiddenCategories: nextHidden };
+        await saveStorePublicConfig(updatedCfg);
+        onStoreConfigChanged(updatedCfg);
+      }
+
       const updated = await fetchPublicCategories();
       setCustomCategories(updated);
       onCategoriesChanged(updated);
-      showNotice(`Category "${name}" removed.`);
+      setConfirmDeleteCat(null);
+      showNotice(`Category "${name}" deleted.`);
     } catch (err) {
       setCatError(formatFriendlyError(err, 'Could not remove category.'));
+    } finally {
+      setDeletingCat(false);
     }
   };
 
@@ -582,13 +632,16 @@ export function AdminView({
     setProdCode('');
     setProdSku(`F612-${Math.floor(100 + Math.random() * 900)}`);
     setProdName('');
-    setProdCategory('Kurtis');
+    setProdCategory(availableCategories[0] || 'Kurtis');
     setProdDesc('');
     setProdFabric('');
     setProdCare('');
     setProdSizeChart('');
     setProdPackContents('');
     setProdDispatchTime('');
+    setProdMaxDeliveryDays('5');
+    setProdDeliveryMode('auto');
+    setProdDeliveryDate(addDaysToIsoDate(getTodayISTIso(), 5));
     setProdReturnPolicy('');
     setProdColor('');
     setProdColorsText('');
@@ -639,6 +692,16 @@ export function AdminView({
     setProdSizeChart(p.sizeChart || '');
     setProdPackContents(p.packContents || '');
     setProdDispatchTime(p.dispatchTime || '');
+    const initDays = p.maxDeliveryDays && p.maxDeliveryDays >= 1 ? p.maxDeliveryDays : 0;
+    setProdMaxDeliveryDays(initDays ? String(initDays) : '');
+    setProdDeliveryMode(p.deliveryMode === 'manual' ? 'manual' : 'auto');
+    setProdDeliveryDate(
+      isValidIsoDate(p.deliveryDate)
+        ? p.deliveryDate
+        : initDays
+        ? addDaysToIsoDate(getTodayISTIso(), initDays)
+        : ''
+    );
     setProdReturnPolicy(p.returnPolicy || '');
     setProdColor(p.color || colorsList[0] || '');
     setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
@@ -690,7 +753,7 @@ export function AdminView({
     setUploadingImgs(true);
     setProdImgError('');
     try {
-      const { dataUrls, errors } = await compressProductImages(files, prodImages.length);
+      const { dataUrls, errors } = await compressProductImages(files, prodImages.length, prodImages);
       if (dataUrls.length > 0) {
         setProdImages((prev) => [...prev, ...dataUrls].slice(0, MAX_PRODUCT_PHOTOS));
       }
@@ -795,6 +858,12 @@ export function AdminView({
           sizeChart: prodSizeChart.trim(),
           packContents: prodPackContents.trim(),
           dispatchTime: prodDispatchTime.trim(),
+          maxDeliveryDays: Math.max(0, Math.min(90, Math.round(Number(prodMaxDeliveryDays) || 0))),
+          deliveryMode: prodDeliveryMode,
+          deliveryDate:
+            prodDeliveryMode === 'manual' && isValidIsoDate(prodDeliveryDate)
+              ? prodDeliveryDate
+              : '',
           returnPolicy: prodReturnPolicy.trim(),
           color: cleanColors[0] === 'Standard' ? prodColor : cleanColors[0],
           colors: cleanColors,
@@ -880,6 +949,27 @@ export function AdminView({
       showNotice(formatFriendlyError(err, 'Could not duplicate product.'));
     } finally {
       setDuplicatingId(null);
+    }
+  };
+
+  const handleNudgeManualDelivery = async (p: Product, deltaDays: number) => {
+    const todayIso = getTodayISTIso();
+    const baseIso = isValidIsoDate(p.deliveryDate) ? p.deliveryDate : addDaysToIsoDate(todayIso, Math.max(1, p.maxDeliveryDays || 5));
+    const nextIso = addDaysToIsoDate(baseIso, deltaDays);
+    setBusyDeliveryId(p.id);
+    try {
+      await updateProductDeliveryAdmin(p.id, {
+        maxDeliveryDays: p.maxDeliveryDays || 5,
+        deliveryMode: 'manual',
+        deliveryDate: nextIso,
+      });
+      await loadAll();
+      onCatalogChanged();
+      showNotice(`Updated "${p.name}" reach-till date to ${nextIso}.`);
+    } catch (err) {
+      showNotice(formatFriendlyError(err, 'Could not update delivery date.'));
+    } finally {
+      setBusyDeliveryId(null);
     }
   };
 
@@ -1043,11 +1133,11 @@ export function AdminView({
     setSavingCfg(true);
     try {
       const p1Name = cfgP1Name.trim() || 'Partner 1';
-      const p1Phone = cleanRealPhone(cfgP1Phone);
+      const p1Phone = formatWhatsAppDigits(cfgP1Phone) || cleanRealPhone(cfgP1Phone);
       const p2Name = cfgP2Name.trim() || 'Partner 2';
-      const p2Phone = cleanRealPhone(cfgP2Phone);
-      const rawWa = cleanRealPhone(cfgWa);
-      const oldP1Phone = cleanRealPhone(storeConfig.partnerOnePhone);
+      const p2Phone = formatWhatsAppDigits(cfgP2Phone) || cleanRealPhone(cfgP2Phone);
+      const rawWa = formatWhatsAppDigits(cfgWa) || cleanRealPhone(cfgWa);
+      const oldP1Phone = formatWhatsAppDigits(storeConfig.partnerOnePhone) || cleanRealPhone(storeConfig.partnerOnePhone);
       // Sync default business WhatsApp with Partner 1 when blank or when Partner 1 was updated from the same previous number
       const nextWa = !rawWa || (p1Phone && rawWa === oldP1Phone) ? p1Phone : rawWa;
 
@@ -1071,6 +1161,7 @@ export function AdminView({
         freeShippingThreshold: Number(cfgFreeMin) || 0,
         codEnabled: cfgCodEnabled,
         onlinePaymentsEnabled: false,
+        hiddenCategories: storeConfig.hiddenCategories || [],
       };
       await saveStorePublicConfig(updated);
 
@@ -1108,11 +1199,11 @@ export function AdminView({
     setSavingCfg(true);
     try {
       const p1Name = partners.partnerOneName.trim() || 'Partner 1';
-      const p1Phone = cleanRealPhone(partners.partnerOnePhone);
+      const p1Phone = formatWhatsAppDigits(partners.partnerOnePhone) || cleanRealPhone(partners.partnerOnePhone);
       const p2Name = partners.partnerTwoName.trim() || 'Partner 2';
-      const p2Phone = cleanRealPhone(partners.partnerTwoPhone);
-      const oldP1Phone = cleanRealPhone(storeConfig.partnerOnePhone);
-      const curWa = cleanRealPhone(storeConfig.whatsappNumber);
+      const p2Phone = formatWhatsAppDigits(partners.partnerTwoPhone) || cleanRealPhone(partners.partnerTwoPhone);
+      const oldP1Phone = formatWhatsAppDigits(storeConfig.partnerOnePhone) || cleanRealPhone(storeConfig.partnerOnePhone);
+      const curWa = formatWhatsAppDigits(storeConfig.whatsappNumber) || cleanRealPhone(storeConfig.whatsappNumber);
       const nextWa = !curWa || (p1Phone && curWa === oldP1Phone) ? p1Phone : curWa;
 
       const cleanedPartners: PartnerSettings = {
@@ -1132,6 +1223,7 @@ export function AdminView({
         partnerOnePhone: p1Phone,
         partnerTwoName: p2Name,
         partnerTwoPhone: p2Phone,
+        hiddenCategories: storeConfig.hiddenCategories || [],
       };
       await saveStorePublicConfig(syncedPublic);
       await syncPartnerContactOnProducts(
@@ -2005,6 +2097,157 @@ export function AdminView({
                       </div>
                     </div>
 
+                    {/* Delivery Estimate: Max Days to Reach (Auto rolling OR Manual daily) */}
+                    <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Truck className="w-4 h-4 text-[#A68232]" />
+                          <span className="text-xs font-semibold text-[#111111]">
+                            Estimated Delivery (Reach Till) — Optional
+                          </span>
+                        </div>
+                        <div className="inline-flex border border-[#DCD6CC] bg-white text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setProdDeliveryMode('auto')}
+                            className={`px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                              prodDeliveryMode === 'auto'
+                                ? 'bg-black text-[#DFBE6F]'
+                                : 'text-[#5C564E] hover:text-[#111111]'
+                            }`}
+                          >
+                            Automatic
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProdDeliveryMode('manual');
+                              if (!isValidIsoDate(prodDeliveryDate)) {
+                                const d = Math.max(1, Number(prodMaxDeliveryDays) || 5);
+                                setProdDeliveryDate(addDaysToIsoDate(getTodayISTIso(), d));
+                              }
+                            }}
+                            className={`px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                              prodDeliveryMode === 'manual'
+                                ? 'bg-black text-[#DFBE6F]'
+                                : 'text-[#5C564E] hover:text-[#111111]'
+                            }`}
+                          >
+                            Manual (Daily)
+                          </button>
+                        </div>
+                      </div>
+
+                      {prodDeliveryMode === 'auto' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <label className="block font-medium mb-1">
+                              Max Days to Reach (1–90)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={90}
+                              value={prodMaxDeliveryDays}
+                              onChange={(e) => setProdMaxDeliveryDays(e.target.value)}
+                              placeholder="e.g., 5 or 7"
+                              className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                            />
+                          </div>
+                          <div className="flex items-end">
+                            <p className="text-[11px] text-[#5C564E] leading-relaxed">
+                              Shifts forward automatically every day from today (India IST). Leave blank or 0 to hide.
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <label className="block font-medium mb-1">
+                              Reach Till Date (Update Manually Daily)
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="date"
+                                value={prodDeliveryDate}
+                                onChange={(e) => setProdDeliveryDate(e.target.value)}
+                                className="flex-1 bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const base = isValidIsoDate(prodDeliveryDate) ? prodDeliveryDate : getTodayISTIso();
+                                  setProdDeliveryDate(addDaysToIsoDate(base, -1));
+                                }}
+                                className="px-2.5 py-2 border border-[#DCD6CC] bg-white font-semibold hover:border-[#111111] cursor-pointer"
+                                title="Subtract 1 day"
+                              >
+                                -1d
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const base = isValidIsoDate(prodDeliveryDate) ? prodDeliveryDate : getTodayISTIso();
+                                  setProdDeliveryDate(addDaysToIsoDate(base, 1));
+                                }}
+                                className="px-2.5 py-2 border border-[#DCD6CC] bg-white font-semibold hover:border-[#111111] cursor-pointer"
+                                title="Add 1 day"
+                              >
+                                +1d
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-col justify-end gap-1">
+                            <label className="block font-medium">Reference Max Days</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={1}
+                                max={90}
+                                value={prodMaxDeliveryDays}
+                                onChange={(e) => setProdMaxDeliveryDays(e.target.value)}
+                                placeholder="5"
+                                className="w-20 bg-white border border-[#E6E2DA] px-2.5 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const d = Math.max(1, Number(prodMaxDeliveryDays) || 5);
+                                  setProdDeliveryDate(addDaysToIsoDate(getTodayISTIso(), d));
+                                }}
+                                className="px-2.5 py-2 text-[11px] font-medium border border-[#DCD6CC] bg-white hover:border-[#111111] cursor-pointer whitespace-nowrap"
+                              >
+                                Set to Today + {Math.max(1, Number(prodMaxDeliveryDays) || 5)}d
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {(() => {
+                        const preview = computeProductDeliveryInfo({
+                          maxDeliveryDays: Number(prodMaxDeliveryDays) || 0,
+                          deliveryMode: prodDeliveryMode,
+                          deliveryDate: prodDeliveryDate,
+                        });
+                        if (!preview) return null;
+                        return (
+                          <div
+                            className={`text-[11px] px-3 py-2 border flex items-center gap-2 ${
+                              preview.isExpired
+                                ? 'bg-[#FDF0F0] border-[#9E2A2B]/30 text-[#9E2A2B]'
+                                : 'bg-white border-[#C9A24B]/50 text-[#111111]'
+                            }`}
+                          >
+                            <Calendar className="w-3.5 h-3.5 shrink-0 text-[#A68232]" />
+                            <span>
+                              <strong>Customer sees:</strong> {preview.headline} — {preview.subline}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
+
                     <div>
                       <label className="block text-xs font-medium mb-1">Return Policy Override (optional)</label>
                       <input
@@ -2060,7 +2303,7 @@ export function AdminView({
                             Product Photos from Gallery / Files * ({prodImages.length}/{MAX_PRODUCT_PHOTOS})
                           </label>
                           <p className="text-[11px] text-[#5C564E]">
-                            Minimum 1 photo required, up to 7 photos optional. Photos are compressed automatically.
+                            Minimum 1 photo required, up to 7 photos optional. Original crisp HD quality preserved (up to 1400px).
                           </p>
                         </div>
                         <button
@@ -2453,6 +2696,46 @@ export function AdminView({
                                         Supplier Link (Private)
                                       </a>
                                     )}
+                                    {(() => {
+                                      const deliv = computeProductDeliveryInfo(p);
+                                      if (!deliv) return null;
+                                      return (
+                                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                          <span
+                                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 ${
+                                              deliv.isExpired
+                                                ? 'bg-[#FDF0F0] text-[#9E2A2B]'
+                                                : 'bg-[#F3F1EC] text-[#111111]'
+                                            }`}
+                                          >
+                                            <Truck className="w-2.5 h-2.5 text-[#A68232]" />
+                                            {deliv.headline} ({deliv.mode === 'manual' ? 'Manual' : 'Auto'})
+                                          </span>
+                                          {deliv.mode === 'manual' && (
+                                            <span className="inline-flex items-center gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={busyDeliveryId === p.id}
+                                                onClick={() => handleNudgeManualDelivery(p, -1)}
+                                                className="px-1.5 py-0.5 border border-[#DCD6CC] bg-white hover:border-[#111111] cursor-pointer disabled:opacity-50"
+                                                title="Move reach-till date back 1 day"
+                                              >
+                                                -1d
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={busyDeliveryId === p.id}
+                                                onClick={() => handleNudgeManualDelivery(p, 1)}
+                                                className="px-1.5 py-0.5 border border-[#DCD6CC] bg-white hover:border-[#111111] cursor-pointer disabled:opacity-50"
+                                                title="Move reach-till date forward 1 day"
+                                              >
+                                                +1d
+                                              </button>
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
                               </td>
@@ -2951,7 +3234,7 @@ export function AdminView({
                             {productCount} product{productCount === 1 ? '' : 's'}
                             {isDefault ? ' · Built-in' : ' · Custom'}
                           </div>
-                          <div className="flex items-center gap-3 mt-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px]">
                             <button
                               type="button"
                               onClick={() => {
@@ -2962,13 +3245,36 @@ export function AdminView({
                             >
                               {customDoc?.imageUrl ? 'Change Photo' : 'Add Photo'}
                             </button>
-                            {!isDefault && customDoc && (
+                            {confirmDeleteCat === catName ? (
+                              <span className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={deletingCat}
+                                  onClick={() => handleDeleteCategory(catName, customDoc?.id)}
+                                  className="px-2 py-0.5 bg-[#9E2A2B] text-white font-semibold hover:bg-[#7D2021] cursor-pointer disabled:opacity-60"
+                                >
+                                  {deletingCat ? 'Deleting...' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingCat}
+                                  onClick={() => setConfirmDeleteCat(null)}
+                                  className="text-[#5C564E] hover:underline cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteCategory(customDoc.id, catName)}
-                                className="text-[#9E2A2B] hover:underline cursor-pointer"
+                                onClick={() => {
+                                  setCatError('');
+                                  setConfirmDeleteCat(catName);
+                                }}
+                                className="inline-flex items-center gap-1 text-[#9E2A2B] hover:underline cursor-pointer"
                               >
-                                Delete
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
                               </button>
                             )}
                           </div>
@@ -3918,15 +4224,20 @@ export function AdminView({
 
                   {!cleanRealPhone(cfgP1Phone) && !cleanRealPhone(cfgWa) && (
                     <div className="bg-[#FFF9ED] border border-[#C9A24B]/60 text-[#5C4A1A] px-3 py-2 text-xs">
-                      No WhatsApp number is saved yet. Add your real number below (for example, <span className="font-mono">919XXXXXXXXX</span>) so customers can message you.
+                      No WhatsApp number is saved yet. Enter your 10-digit Indian mobile number below (+91 is added automatically for WhatsApp).
                     </div>
                   )}
 
                   {/* Both Admin Partner Numbers */}
                   <div className="bg-[#F3F1EC] p-4 space-y-3 text-xs">
-                    <p className="font-semibold text-[#111111]">
-                      Both Partners&apos; WhatsApp / Phone Numbers
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-[#111111]">
+                        Both Partners&apos; WhatsApp / Phone Numbers
+                      </p>
+                      <span className="text-[11px] text-[#5C564E]">
+                        India (+91) applied automatically on save
+                      </span>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block font-medium mb-1">Partner 1 Name</label>
@@ -3939,12 +4250,29 @@ export function AdminView({
                       </div>
                       <div>
                         <label className="block font-medium mb-1">Partner 1 WhatsApp / Phone</label>
-                        <input
-                          value={cfgP1Phone}
-                          onChange={(e) => setCfgP1Phone(e.target.value)}
-                          placeholder="e.g. 919XXXXXXXXX"
-                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                        />
+                        <div className="flex items-stretch">
+                          <span className="inline-flex items-center px-2.5 bg-[#E6E2DA]/70 border border-r-0 border-[#E6E2DA] text-xs font-semibold text-[#111111] tabular-nums">
+                            +91
+                          </span>
+                          <input
+                            value={cfgP1Phone}
+                            onChange={(e) => setCfgP1Phone(e.target.value)}
+                            placeholder="10-digit mobile (e.g. 9876543210)"
+                            inputMode="tel"
+                            className="flex-1 bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        {buildWhatsAppDirectUrl(cfgP1Phone, 'Test message from Fashion 612 Admin') && (
+                          <a
+                            href={buildWhatsAppDirectUrl(cfgP1Phone, 'Test message from Fashion 612 Admin')}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-[#2D6A4F] hover:underline mt-1"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>Test WhatsApp ({formatIndianPhoneDisplay(cfgP1Phone)})</span>
+                          </a>
+                        )}
                       </div>
                       <div>
                         <label className="block font-medium mb-1">Partner 2 Name</label>
@@ -3957,12 +4285,29 @@ export function AdminView({
                       </div>
                       <div>
                         <label className="block font-medium mb-1">Partner 2 WhatsApp / Phone</label>
-                        <input
-                          value={cfgP2Phone}
-                          onChange={(e) => setCfgP2Phone(e.target.value)}
-                          placeholder="919XXXXXXXXX"
-                          className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                        />
+                        <div className="flex items-stretch">
+                          <span className="inline-flex items-center px-2.5 bg-[#E6E2DA]/70 border border-r-0 border-[#E6E2DA] text-xs font-semibold text-[#111111] tabular-nums">
+                            +91
+                          </span>
+                          <input
+                            value={cfgP2Phone}
+                            onChange={(e) => setCfgP2Phone(e.target.value)}
+                            placeholder="10-digit mobile"
+                            inputMode="tel"
+                            className="flex-1 bg-white border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        {buildWhatsAppDirectUrl(cfgP2Phone, 'Test message from Fashion 612 Admin') && (
+                          <a
+                            href={buildWhatsAppDirectUrl(cfgP2Phone, 'Test message from Fashion 612 Admin')}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-[#2D6A4F] hover:underline mt-1"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>Test WhatsApp ({formatIndianPhoneDisplay(cfgP2Phone)})</span>
+                          </a>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4054,12 +4399,23 @@ export function AdminView({
                     </div>
                     <div>
                       <label className="block font-medium mb-1">Default Business WhatsApp Number</label>
-                      <input
-                        value={cfgWa}
-                        onChange={(e) => setCfgWa(e.target.value)}
-                        placeholder="Leave blank to use Partner 1 number"
-                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                      />
+                      <div className="flex items-stretch">
+                        <span className="inline-flex items-center px-2.5 bg-[#E6E2DA]/70 border border-r-0 border-[#E6E2DA] text-xs font-semibold text-[#111111] tabular-nums">
+                          +91
+                        </span>
+                        <input
+                          value={cfgWa}
+                          onChange={(e) => setCfgWa(e.target.value)}
+                          placeholder="Leave blank to use Partner 1 number"
+                          inputMode="tel"
+                          className="flex-1 border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      {formatWhatsAppDigits(cfgWa) && (
+                        <p className="text-[11px] text-[#5C564E] mt-1">
+                          Saves as <span className="font-mono">{formatIndianPhoneDisplay(cfgWa)}</span>
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block font-medium mb-1">
@@ -4165,14 +4521,35 @@ export function AdminView({
                       }
                       className="border border-[#E6E2DA] px-3 py-2 text-sm"
                     />
-                    <input
-                      placeholder="Partner 1 Phone"
-                      value={partners.partnerOnePhone || ''}
-                      onChange={(e) =>
-                        setPartners((p) => ({ ...p, partnerOnePhone: e.target.value }))
-                      }
-                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                    />
+                    <div>
+                      <div className="flex items-stretch">
+                        <span className="inline-flex items-center px-2.5 bg-[#E6E2DA]/70 border border-r-0 border-[#E6E2DA] text-xs font-semibold text-[#111111] tabular-nums">
+                          +91
+                        </span>
+                        <input
+                          placeholder="Partner 1 Phone"
+                          inputMode="tel"
+                          value={partners.partnerOnePhone || ''}
+                          onChange={(e) =>
+                            setPartners((p) => ({ ...p, partnerOnePhone: e.target.value }))
+                          }
+                          className="flex-1 min-w-0 border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      {formatWhatsAppDigits(partners.partnerOnePhone) && (
+                        <a
+                          href={buildWhatsAppDirectUrl(
+                            partners.partnerOnePhone || '',
+                            'Hi! Testing Partner 1 WhatsApp link from Fashion 612 Admin.'
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block text-[11px] text-[#A68232] hover:underline mt-1"
+                        >
+                          Test WhatsApp ({formatIndianPhoneDisplay(partners.partnerOnePhone)})
+                        </a>
+                      )}
+                    </div>
                     <input
                       type="number"
                       min={0}
@@ -4186,7 +4563,7 @@ export function AdminView({
                           partnerTwoSplit: 100 - v,
                         }));
                       }}
-                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
+                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums self-start"
                     />
                     <input
                       placeholder="Partner 2 Name"
@@ -4194,7 +4571,7 @@ export function AdminView({
                       onChange={(e) =>
                         setPartners((p) => ({ ...p, partnerTwoName: e.target.value }))
                       }
-                      className="border border-[#E6E2DA] px-3 py-2 text-sm"
+                      className="border border-[#E6E2DA] px-3 py-2 text-sm self-start"
                     />
                     <input
                       placeholder="Partner 2 Email"
@@ -4202,20 +4579,41 @@ export function AdminView({
                       onChange={(e) =>
                         setPartners((p) => ({ ...p, partnerTwoEmail: e.target.value }))
                       }
-                      className="border border-[#E6E2DA] px-3 py-2 text-sm"
+                      className="border border-[#E6E2DA] px-3 py-2 text-sm self-start"
                     />
-                    <input
-                      placeholder="Partner 2 Phone"
-                      value={partners.partnerTwoPhone || ''}
-                      onChange={(e) =>
-                        setPartners((p) => ({ ...p, partnerTwoPhone: e.target.value }))
-                      }
-                      className="border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums"
-                    />
+                    <div>
+                      <div className="flex items-stretch">
+                        <span className="inline-flex items-center px-2.5 bg-[#E6E2DA]/70 border border-r-0 border-[#E6E2DA] text-xs font-semibold text-[#111111] tabular-nums">
+                          +91
+                        </span>
+                        <input
+                          placeholder="Partner 2 Phone"
+                          inputMode="tel"
+                          value={partners.partnerTwoPhone || ''}
+                          onChange={(e) =>
+                            setPartners((p) => ({ ...p, partnerTwoPhone: e.target.value }))
+                          }
+                          className="flex-1 min-w-0 border border-[#E6E2DA] px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      {formatWhatsAppDigits(partners.partnerTwoPhone) && (
+                        <a
+                          href={buildWhatsAppDirectUrl(
+                            partners.partnerTwoPhone || '',
+                            'Hi! Testing Partner 2 WhatsApp link from Fashion 612 Admin.'
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block text-[11px] text-[#A68232] hover:underline mt-1"
+                        >
+                          Test WhatsApp ({formatIndianPhoneDisplay(partners.partnerTwoPhone)})
+                        </a>
+                      )}
+                    </div>
                     <input
                       readOnly
                       value={`${partners.partnerTwoSplit}%`}
-                      className="border border-[#E6E2DA] bg-[#F3F1EC] px-3 py-2 text-sm tabular-nums"
+                      className="border border-[#E6E2DA] bg-[#F3F1EC] px-3 py-2 text-sm tabular-nums self-start"
                     />
                   </div>
                   <button

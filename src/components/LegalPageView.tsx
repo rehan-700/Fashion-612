@@ -1,6 +1,11 @@
 import { ArrowLeft, Instagram, Mail, MapPin, MessageCircle, ShieldCheck } from 'lucide-react';
 import { LegalPageId, StorePublicConfig, StoreSiteTexts } from '../types';
-import { buildWhatsAppDirectUrl, normalizeInstagramUrl } from '../utils/commerce';
+import {
+  buildWhatsAppDirectUrl,
+  formatIndianPhoneDisplay,
+  formatWhatsAppDigits,
+  normalizeInstagramUrl,
+} from '../utils/commerce';
 
 interface LegalPageViewProps {
   page: LegalPageId;
@@ -37,8 +42,8 @@ export function LegalPageView({
   );
   const hasDistinctP2 =
     Boolean(p2Url) &&
-    (storeConfig.partnerTwoPhone || '').replace(/\D/g, '') !==
-      (storeConfig.partnerOnePhone || storeConfig.whatsappNumber || '').replace(/\D/g, '');
+    formatWhatsAppDigits(storeConfig.partnerTwoPhone) !==
+      formatWhatsAppDigits(storeConfig.partnerOnePhone || storeConfig.whatsappNumber);
 
   const renderContent = () => {
     switch (page) {
@@ -81,7 +86,7 @@ export function LegalPageView({
                       {storeConfig.partnerOneName || 'Fashion 612 Support'}
                     </p>
                     <p className="text-xs text-[#5C564E] tabular-nums mt-0.5">
-                      {storeConfig.partnerOnePhone || storeConfig.whatsappNumber}
+                      {formatIndianPhoneDisplay(storeConfig.partnerOnePhone || storeConfig.whatsappNumber)}
                     </p>
                     <p className="text-xs text-[#A68232] mt-1.5 font-medium">
                       Chat on WhatsApp
@@ -102,7 +107,7 @@ export function LegalPageView({
                       {storeConfig.partnerTwoName || 'Partner Support'}
                     </p>
                     <p className="text-xs text-[#5C564E] tabular-nums mt-0.5">
-                      {storeConfig.partnerTwoPhone}
+                      {formatIndianPhoneDisplay(storeConfig.partnerTwoPhone)}
                     </p>
                     <p className="text-xs text-[#A68232] mt-1.5 font-medium">
                       Chat on WhatsApp

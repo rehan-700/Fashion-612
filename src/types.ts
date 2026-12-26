@@ -86,6 +86,12 @@ export interface Product {
   sizeChart?: string;
   packContents?: string;
   dispatchTime?: string;
+  /** Maximum days to reach (1–60) used in automatic rolling delivery mode or as reference in manual mode. */
+  maxDeliveryDays?: number;
+  /** 'auto' rolls delivery date forward each day from today + maxDeliveryDays; 'manual' keeps the admin's chosen deliveryDate until updated. */
+  deliveryMode?: 'auto' | 'manual';
+  /** Fixed reach-till date (YYYY-MM-DD) when deliveryMode is 'manual'. */
+  deliveryDate?: string;
   returnPolicy?: string;
   color?: string;
   colors?: string[];
@@ -317,6 +323,8 @@ export interface StorePublicConfig {
   codEnabled?: boolean;
   /** Keep false until a real server-verified Razorpay integration is configured. */
   onlinePaymentsEnabled?: boolean;
+  /** Lowercase names of deleted built-in categories so they stay removed everywhere. */
+  hiddenCategories?: string[];
   updatedAt?: unknown;
 }
 

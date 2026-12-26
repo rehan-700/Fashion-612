@@ -23,7 +23,10 @@
         "variants": { "type": "array" },
         "manualOutOfStock": { "type": "boolean" },
         "archived": { "type": "boolean" },
-        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "maxDeliveryDays": { "type": "number" },
+        "deliveryMode": { "type": "string", "enum": ["auto", "manual"] },
+        "deliveryDate": { "type": "string", "maxLength": 16 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
         "imageUrls": { "type": "array" },
         "uploadedByAdminId": { "type": "string", "enum": ["partner1", "partner2"] },
         "uploadedByName": { "type": "string", "maxLength": 80 },
@@ -111,7 +114,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 40 },
-        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
         "sortOrder": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -274,6 +277,7 @@
         "freeShippingThreshold": { "type": "number" },
         "codEnabled": { "type": "boolean" },
         "onlinePaymentsEnabled": { "type": "boolean" },
+        "hiddenCategories": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["whatsappNumber", "instagramHandle", "upiId", "shippingFee", "freeShippingThreshold", "updatedAt"]

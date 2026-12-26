@@ -105,7 +105,7 @@ export function isSafeImageUrl(url: string): boolean {
   const trimmed = (url || '').trim();
   if (!trimmed) return false;
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
-    return trimmed.length <= 250000;
+    return trimmed.length <= 450000;
   }
   if (trimmed.length > 1000) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
@@ -197,8 +197,7 @@ export function isValidTrackingCode(code: string): boolean {
 }
 
 export function buildWhatsAppDirectUrl(phone: string, message: string): string {
-  const cleaned = (phone || '').replace(/\D/g, '');
-  const full = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+  const full = formatWhatsAppDigits(phone);
   if (!full) return '';
   return `https://wa.me/${full}?text=${encodeURIComponent(message)}`;
 }
@@ -215,7 +214,12 @@ export function calculatePartnerSplit(
 export function isPlaceholderPhone(phone?: string | null): boolean {
   const digits = (phone || '').replace(/\D/g, '');
   if (!digits) return false;
-  return digits === '9876543210' || digits === '919876543210' || /^91?0{8,}$/.test(digits);
+  return (
+    digits === '9876543210' ||
+    digits === '919876543210' ||
+    digits === '09876543210' ||
+    /^91?0{8,}$/.test(digits)
+  );
 }
 
 export function cleanRealPhone(phone?: string | null): string {
@@ -224,10 +228,37 @@ export function cleanRealPhone(phone?: string | null): string {
   return trimmed;
 }
 
+/**
+ * Normalizes any Indian mobile number format (10 digits, 0-prefix, +91, 0091,
+ * 910-prefix, or doubled 9191) to clean WhatsApp E.164 digits without '+' (e.g. '918828806839').
+ */
 export function formatWhatsAppDigits(phone?: string | null): string {
-  const cleaned = cleanRealPhone(phone).replace(/\D/g, '');
-  if (!cleaned) return '';
-  return cleaned.length === 10 ? `91${cleaned}` : cleaned;
+  const raw = cleanRealPhone(phone);
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.length === 14 && digits.startsWith('9191')) digits = digits.slice(2);
+  if (digits.length === 13 && digits.startsWith('910')) digits = `91${digits.slice(3)}`;
+  if (digits.length === 11 && digits.startsWith('0')) digits = `91${digits.slice(1)}`;
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return digits;
+  const tail10 = digits.slice(-10);
+  if (/^[6-9]\d{9}$/.test(tail10) && (digits.startsWith('91') || digits.startsWith('0'))) {
+    return `91${tail10}`;
+  }
+  return digits.length >= 10 && digits.length <= 15 ? digits : '';
+}
+
+/** Formats an Indian number cleanly for UI display, e.g. '+91 88288 06839'. */
+export function formatIndianPhoneDisplay(phone?: string | null): string {
+  const digits = formatWhatsAppDigits(phone);
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) {
+    const local = digits.slice(2);
+    return `+91 ${local.slice(0, 5)} ${local.slice(5)}`;
+  }
+  return `+${digits}`;
 }
 
 export function resolveLivePartnerContact(
@@ -245,9 +276,10 @@ export function resolveLivePartnerContact(
     : cleanRealPhone(storeConfig.partnerOnePhone);
   const storeWa = cleanRealPhone(storeConfig.whatsappNumber);
   const snapPhone = cleanRealPhone(fallbackPhone);
+  const chosen = livePartnerPhone || storeWa || snapPhone || '';
   return {
     name: liveName,
-    phone: livePartnerPhone || storeWa || snapPhone || '',
+    phone: formatWhatsAppDigits(chosen) || '',
   };
 }
 
@@ -308,8 +340,7 @@ export function buildWhatsAppStatusUrl(
   customerPhone: string,
   order: Pick<Order, 'orderNumber' | 'customerName' | 'status' | 'courierName' | 'trackingId'>
 ): string {
-  const cleaned = customerPhone.replace(/\D/g, '');
-  const full = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+  const full = formatWhatsAppDigits(customerPhone);
   const trackingPart = order.trackingId ? ` (Tracking Code: ${order.trackingId})` : '';
   const statusLabels: Record<Order['status'], string> = {
     placed: `received and is pending confirmation${trackingPart}`,
@@ -352,21 +383,26 @@ export function slugifyCategoryId(name: string): string {
 export function resolveCategoryNames(
   defaultCategories: string[],
   customCategories: Array<{ name: string }>,
-  productCategories: string[] = []
+  productCategories: string[] = [],
+  hiddenCategories: string[] = []
 ): string[] {
+  const hiddenSet = new Set(
+    (hiddenCategories || []).map((h) => normalizeCategoryName(h).toLowerCase()).filter(Boolean)
+  );
   const seen = new Set<string>();
   const result: string[] = [];
-  const push = (raw: string) => {
+  const push = (raw: string, allowHidden = false) => {
     const clean = normalizeCategoryName(raw);
     if (!clean) return;
     const key = clean.toLowerCase();
+    if (!allowHidden && hiddenSet.has(key)) return;
     if (seen.has(key)) return;
     seen.add(key);
     result.push(clean);
   };
-  defaultCategories.forEach(push);
-  customCategories.forEach((c) => push(c.name));
-  productCategories.forEach(push);
+  defaultCategories.forEach((c) => push(c, false));
+  customCategories.forEach((c) => push(c.name, true));
+  productCategories.forEach((c) => push(c, true));
   return result;
 }
 
@@ -509,3 +545,125 @@ export function mapAuthErrorMessage(error: unknown, fallback = 'Sign in failed. 
       return formatFriendlyError(error, fallback);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Product Delivery Estimate Helpers (India IST, Automatic & Manual Daily Modes)
+// -----------------------------------------------------------------------------
+export function getTodayISTIso(now: Date = new Date()): string {
+  // Format YYYY-MM-DD in Asia/Kolkata (UTC+5:30)
+  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function isValidIsoDate(val?: string | null): val is string {
+  if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  const base = isValidIsoDate(isoDate) ? isoDate : getTodayISTIso();
+  const [y, m, d] = base.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.round(days)));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function diffDaysBetweenIso(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  const ms = Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd);
+  return Math.round(ms / (24 * 60 * 60 * 1000));
+}
+
+export function formatDeliveryDateLabel(isoDate: string): string {
+  if (!isValidIsoDate(isoDate)) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+}
+
+export interface ProductDeliveryEstimate {
+  mode: 'auto' | 'manual';
+  targetDate: string;
+  formattedDate: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  headline: string;
+  subline: string;
+}
+
+export function computeProductDeliveryInfo(
+  input: {
+    maxDeliveryDays?: number;
+    deliveryMode?: 'auto' | 'manual';
+    deliveryDate?: string;
+  },
+  now: Date = new Date()
+): ProductDeliveryEstimate | null {
+  const todayIso = getTodayISTIso(now);
+  const mode: 'auto' | 'manual' = input.deliveryMode === 'manual' ? 'manual' : 'auto';
+
+  if (mode === 'manual' && isValidIsoDate(input.deliveryDate)) {
+    const targetDate = input.deliveryDate;
+    const daysRemaining = diffDaysBetweenIso(todayIso, targetDate);
+    const formattedDate = formatDeliveryDateLabel(targetDate);
+    if (daysRemaining < 0) {
+      return {
+        mode,
+        targetDate,
+        formattedDate,
+        daysRemaining,
+        isExpired: true,
+        headline: 'Delivery timeline updating soon',
+        subline: 'Message us on WhatsApp to confirm the exact arrival date for your PIN code.',
+      };
+    }
+    const dayWord = daysRemaining === 0 ? 'today' : daysRemaining === 1 ? 'tomorrow' : `in max ${daysRemaining} days`;
+    return {
+      mode,
+      targetDate,
+      formattedDate,
+      daysRemaining,
+      isExpired: false,
+      headline:
+        daysRemaining === 0
+          ? `Expected delivery today (${formattedDate})`
+          : `Reaches till ${formattedDate}`,
+      subline:
+        daysRemaining === 0
+          ? 'Please keep your phone reachable for delivery.'
+          : `Estimated delivery ${dayWord} across India.`,
+    };
+  }
+
+  const maxDays = Number(input.maxDeliveryDays || 0);
+  if (Number.isFinite(maxDays) && maxDays >= 1 && maxDays <= 90) {
+    const cleanDays = Math.round(maxDays);
+    const targetDate = addDaysToIsoDate(todayIso, cleanDays);
+    const formattedDate = formatDeliveryDateLabel(targetDate);
+    return {
+      mode: 'auto',
+      targetDate,
+      formattedDate,
+      daysRemaining: cleanDays,
+      isExpired: false,
+      headline: `Reaches till ${formattedDate}`,
+      subline: `Max ${cleanDays} day${cleanDays === 1 ? '' : 's'} delivery across India.`,
+    };
+  }
+
+  return null;
+}
+

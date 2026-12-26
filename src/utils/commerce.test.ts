@@ -7,8 +7,11 @@ import {
   calculateCouponDiscount,
   calculateDiscountPercent,
   calculatePartnerSplit,
+  computeProductDeliveryInfo,
   emailToInviteId,
+  formatIndianPhoneDisplay,
   formatINR,
+  formatWhatsAppDigits,
   generateOrderNumber,
   generateTrackingCode,
   isPlaceholderPhone,
@@ -271,7 +274,7 @@ test('isSafeImageUrl allows compressed raster base64 images and rejects SVG/HTML
   assert.equal(isSafeImageUrl('data:image/webp;base64,UklGRh4AAABXRUJQ'), true);
   assert.equal(isSafeImageUrl('data:image/png;base64,iVBORw0KGgo='), true);
   assert.equal(isSafeImageUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
-  assert.equal(isSafeImageUrl(`data:image/jpeg;base64,${'A'.repeat(250001)}`), false);
+  assert.equal(isSafeImageUrl(`data:image/jpeg;base64,${'A'.repeat(450001)}`), false);
 });
 
 test('normalizeInstagramUrl and normalizeSafeExternalUrl return null when blank or unsafe', () => {
@@ -352,4 +355,85 @@ test('buildOrderTrackingKey, parseSizeChartRows, and mapAuthErrorMessage work re
   assert.match(mapAuthErrorMessage({ code: 'auth/invalid-credential' }), /did not match/i);
   assert.match(mapAuthErrorMessage({ code: 'auth/email-already-in-use' }), /already exists/i);
 });
+
+test('formatWhatsAppDigits and formatIndianPhoneDisplay normalize all Indian phone formats to +91', () => {
+  assert.equal(formatWhatsAppDigits('8828806839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('08828806839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('+91 88288 06839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('0091-88288-06839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('9108828806839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('91918828806839'), '918828806839');
+  assert.equal(formatWhatsAppDigits('9876543210'), '');
+  assert.equal(formatWhatsAppDigits('09876543210'), '');
+  assert.equal(formatWhatsAppDigits('919876543210'), '');
+  assert.equal(formatIndianPhoneDisplay('8828806839'), '+91 88288 06839');
+  assert.equal(formatIndianPhoneDisplay('918828806839'), '+91 88288 06839');
+  assert.equal(formatIndianPhoneDisplay('09876543210'), '');
+});
+
+test('resolveCategoryNames respects hiddenCategories for deleted built-ins while allowing re-added custom docs', () => {
+  assert.deepEqual(
+    resolveCategoryNames(
+      ['Kurtis', 'Sarees', 'Lehengas', 'Menswear'],
+      [{ name: 'Dupattas' }],
+      [],
+      ['Lehengas', 'menswear']
+    ),
+    ['Kurtis', 'Sarees', 'Dupattas']
+  );
+
+  // Re-adding a previously deleted built-in as a custom doc makes it visible again
+  assert.deepEqual(
+    resolveCategoryNames(
+      ['Kurtis', 'Sarees'],
+      [{ name: 'Sarees' }],
+      [],
+      ['Sarees']
+    ),
+    ['Kurtis', 'Sarees']
+  );
+});
+
+test('computeProductDeliveryInfo supports automatic rolling days and manual daily dates in IST', () => {
+  // 2026-12-26T10:00:00Z -> 2026-12-26 15:30 IST
+  const fixedNow = new Date('2026-12-26T10:00:00Z');
+
+  const auto = computeProductDeliveryInfo({ deliveryMode: 'auto', maxDeliveryDays: 5 }, fixedNow);
+  assert.ok(auto);
+  assert.equal(auto.mode, 'auto');
+  assert.equal(auto.targetDate, '2026-12-31');
+  assert.equal(auto.daysRemaining, 5);
+  assert.equal(auto.isExpired, false);
+  assert.match(auto.headline, /Reaches till/i);
+  assert.match(auto.subline, /Max 5 days/i);
+
+  const manualFuture = computeProductDeliveryInfo(
+    { deliveryMode: 'manual', deliveryDate: '2026-12-29' },
+    fixedNow
+  );
+  assert.ok(manualFuture);
+  assert.equal(manualFuture.mode, 'manual');
+  assert.equal(manualFuture.daysRemaining, 3);
+  assert.equal(manualFuture.isExpired, false);
+  assert.match(manualFuture.subline, /max 3 days/i);
+
+  const manualToday = computeProductDeliveryInfo(
+    { deliveryMode: 'manual', deliveryDate: '2026-12-26' },
+    fixedNow
+  );
+  assert.ok(manualToday);
+  assert.equal(manualToday.daysRemaining, 0);
+  assert.match(manualToday.headline, /today/i);
+
+  const manualExpired = computeProductDeliveryInfo(
+    { deliveryMode: 'manual', deliveryDate: '2026-12-20' },
+    fixedNow
+  );
+  assert.ok(manualExpired);
+  assert.equal(manualExpired.isExpired, true);
+  assert.match(manualExpired.headline, /updating soon/i);
+
+  assert.equal(computeProductDeliveryInfo({}, fixedNow), null);
+});
+
 
