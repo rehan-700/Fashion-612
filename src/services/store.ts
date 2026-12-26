@@ -32,11 +32,13 @@ import {
   Order,
   OrderFinancial,
   OrderStatus,
+  OrderTrackingRecord,
   PartnerInvite,
   PartnerSettings,
   PaymentStatus,
   Product,
   ProductCost,
+  ProductStatus,
   ProductVariant,
   RefundStatus,
   ReturnStatus,
@@ -51,6 +53,7 @@ import {
 } from '../types';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  buildOrderTrackingKey,
   calculateCouponDiscount,
   cleanRealPhone,
   emailToInviteId,
@@ -60,6 +63,7 @@ import {
   MAX_PRODUCT_SIZES,
   normalizeCategoryName,
   slugifyCategoryId,
+  slugifyProductId,
 } from '../utils/commerce';
 import {
   buildDefaultVariants,
@@ -68,9 +72,12 @@ import {
   formatProductCode,
   getPrimaryColor,
   getProductColors,
+  getProductStatus,
+  isCustomerVisibleProduct,
   planOrderInventoryTransition,
   stripPrivateProductFields,
 } from '../utils/inventory';
+import { slugifyRoutePart } from '../utils/router';
 
 // -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
@@ -167,8 +174,13 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
     const snap = await getDoc(doc(db, 'storeConfig', 'public'));
     if (snap.exists()) {
       const merged = { ...DEFAULT_STORE_CONFIG, ...(snap.data() as Partial<StorePublicConfig>) };
+      const cleanedAnnouncement = (merged.announcement || '').trim();
+      const safeAnnouncement = /upi/i.test(cleanedAnnouncement)
+        ? DEFAULT_STORE_CONFIG.announcement
+        : cleanedAnnouncement || DEFAULT_STORE_CONFIG.announcement;
       return {
         ...merged,
+        announcement: safeAnnouncement,
         whatsappNumber: cleanRealPhone(merged.whatsappNumber),
         partnerOnePhone: cleanRealPhone(merged.partnerOnePhone),
         partnerTwoPhone: cleanRealPhone(merged.partnerTwoPhone),
@@ -194,6 +206,9 @@ export async function saveStorePublicConfig(
       partnerOnePhone: cleanP1,
       partnerTwoName: (config.partnerTwoName || '').trim().slice(0, 80),
       partnerTwoPhone: cleanP2,
+      businessEmail: (config.businessEmail || '').trim().slice(0, 160),
+      cityAddress: (config.cityAddress || '').trim().slice(0, 200),
+      supportHours: (config.supportHours || '').trim().slice(0, 80),
       instagramHandle: (config.instagramHandle || '').trim().slice(0, 200),
       facebookUrl: (config.facebookUrl || '').trim().slice(0, 240),
       youtubeUrl: (config.youtubeUrl || '').trim().slice(0, 240),
@@ -219,7 +234,26 @@ export async function fetchSiteTexts(): Promise<StoreSiteTexts> {
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'texts'));
     if (snap.exists()) {
-      return { ...DEFAULT_SITE_TEXTS, ...(snap.data() as Partial<StoreSiteTexts>) };
+      const raw = snap.data() as Partial<StoreSiteTexts>;
+      const merged: StoreSiteTexts = { ...DEFAULT_SITE_TEXTS, ...raw };
+      // Replace stale pre-COD-only or Google-only saved defaults with honest copy
+      const keys = Object.keys(DEFAULT_SITE_TEXTS) as Array<keyof StoreSiteTexts>;
+      for (const k of keys) {
+        const val = merged[k];
+        if (typeof val !== 'string') continue;
+        if (
+          /upi/i.test(val) ||
+          /sign in or create your account with google/i.test(val) ||
+          /all buyers complete delivery details before placing/i.test(val) ||
+          /curated indian ethnic & contemporary apparel/i.test(val) ||
+          /curated indian ethnic and contemporary apparel/i.test(val) ||
+          /handpicked styles crafted for real indian celebrations/i.test(val) ||
+          /enjoy seamless checkout/i.test(val)
+        ) {
+          (merged as unknown as Record<string, unknown>)[k] = DEFAULT_SITE_TEXTS[k];
+        }
+      }
+      return merged;
     }
     return DEFAULT_SITE_TEXTS;
   } catch {
@@ -428,6 +462,41 @@ export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
 // -----------------------------------------------------------------------------
 // Catalog Products (Public) & Product Costs (Admin-Only)
 // -----------------------------------------------------------------------------
+const LEGACY_FAKE_SEED_RATINGS: Record<string, string> = {
+  'blush-rose-organza-saree': '4.9:24',
+  'blush-rose-embroidered-organza-saree': '4.9:24',
+  'champagne-tonal-coord-set': '4.7:15',
+  'champagne-tonal-embroidered-co-ord-set': '4.7:15',
+  'obsidian-gold-heritage-lehenga': '4.9:11',
+  'obsidian-gold-heritage-lehenga-set': '4.9:11',
+  'charcoal-silk-kurta-nehru-jacket': '4.8:9',
+  'charcoal-silk-kurta-gold-nehru-jacket': '4.8:9',
+  'emerald-silk-anarkali-kurti': '4.8:18',
+};
+
+function stripLegacyFakeSeedRating(p: Product): Product {
+  const sig = `${Number(p.ratingAvg ?? 0)}:${Number(p.ratingCount ?? 0)}`;
+  const matchById = LEGACY_FAKE_SEED_RATINGS[p.id];
+  const matchBySlug = p.slug ? LEGACY_FAKE_SEED_RATINGS[p.slug] : undefined;
+  const sku = (p.sku || '').toUpperCase();
+  const known =
+    (matchById && sig === matchById) ||
+    (matchBySlug && sig === matchBySlug) ||
+    (p.productCode === 'F612-000002' && sig === '4.9:24') ||
+    (p.productCode === 'F612-000004' && sig === '4.7:15') ||
+    (p.productCode === 'F612-000003' && sig === '4.9:11') ||
+    (p.productCode === 'F612-000005' && sig === '4.8:9') ||
+    (sku === 'F612-SR-02' && sig === '4.9:24') ||
+    (sku === 'F612-CS-04' && sig === '4.7:15') ||
+    (sku === 'F612-LH-03' && sig === '4.9:11') ||
+    (sku === 'F612-MN-05' && sig === '4.8:9') ||
+    (sku === 'F612-KR-01' && sig === '4.8:18');
+  if (known) {
+    return { ...p, ratingAvg: 0, ratingCount: 0 };
+  }
+  return p;
+}
+
 export async function fetchPublicProducts(): Promise<Product[]> {
   try {
     const q = query(
@@ -438,7 +507,8 @@ export async function fetchPublicProducts(): Promise<Product[]> {
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => stripPrivateProductFields({ id: d.id, ...(d.data() as Record<string, unknown>) }))
-      .filter((p) => !p.archived);
+      .filter((p) => isCustomerVisibleProduct(p))
+      .map((p) => stripLegacyFakeSeedRating(p));
   } catch {
     return [];
   }
@@ -504,6 +574,7 @@ function makeLogId(prefix = 'inv'): string {
 export interface ProductPrivatePayload {
   costPrice: number;
   internalNotes: string;
+  supplierLink?: string;
   meeshoProductCode?: string;
   sourcingMethod?: SourcingMethod;
   supplierNotes?: string;
@@ -590,15 +661,31 @@ export async function saveProductAdmin(
         tx.set(counterRef, { nextSeq, updatedAt: serverTimestamp() });
       }
 
+      const resolvedStatus: ProductStatus =
+        product.archived
+          ? 'hidden'
+          : product.status === 'draft' || product.status === 'published' || product.status === 'hidden'
+          ? product.status
+          : product.active
+          ? 'published'
+          : 'draft';
+      const isLive = resolvedStatus === 'published' && !product.archived;
+      const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
+
       const basePayload: Record<string, unknown> = {
         id: product.id,
+        slug: computedSlug.slice(0, 80),
         productCode: assignedCode,
         sku: (product.sku || assignedCode).trim().slice(0, 32),
         name: product.name.trim().slice(0, 120),
         category: product.category,
-        description: product.description.trim().slice(0, 1500),
+        description: (product.description || '').trim().slice(0, 1500) || product.name.trim().slice(0, 120),
         fabric: (product.fabric || '').trim().slice(0, 120),
         care: (product.care || '').trim().slice(0, 200),
+        sizeChart: (product.sizeChart || '').trim().slice(0, 1500),
+        packContents: (product.packContents || '').trim().slice(0, 200),
+        dispatchTime: (product.dispatchTime || '').trim().slice(0, 120),
+        returnPolicy: (product.returnPolicy || '').trim().slice(0, 300),
         color: cleanColors[0] || '',
         colors: cleanColors,
         badge: (product.badge || '').trim().slice(0, 32),
@@ -610,6 +697,7 @@ export async function saveProductAdmin(
         variants: normalizedVariants,
         manualOutOfStock: Boolean(product.manualOutOfStock),
         archived: Boolean(product.archived),
+        status: resolvedStatus,
         imageUrl: safeImg,
         imageUrls: validGallery,
         uploadedByAdminId,
@@ -620,7 +708,7 @@ export async function saveProductAdmin(
           .slice(0, 80),
         uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
         featured: Boolean(product.featured),
-        active: Boolean(product.active) && !Boolean(product.archived),
+        active: isLive,
         ratingAvg: Number(product.ratingAvg ?? 0),
         ratingCount: Number(product.ratingCount ?? 0),
         updatedAt: serverTimestamp(),
@@ -641,6 +729,9 @@ export async function saveProductAdmin(
         sourcingMethod: priv.sourcingMethod === 'meesho' ? 'meesho' : 'own',
         updatedAt: serverTimestamp(),
       };
+      if (priv.supplierLink !== undefined) {
+        costPayload.supplierLink = priv.supplierLink.trim().slice(0, 500);
+      }
       if (priv.meeshoProductCode !== undefined) {
         costPayload.meeshoProductCode = priv.meeshoProductCode.trim().slice(0, 64);
       }
@@ -809,6 +900,65 @@ export async function toggleProductOOSAdmin(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function setProductStatusAdmin(
+  productId: string,
+  status: ProductStatus
+): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    await updateDoc(doc(db, 'products', productId), {
+      status,
+      active: status === 'published',
+      archived: status === 'hidden',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function duplicateProductAdmin(
+  product: Product,
+  cost: ProductCost | undefined,
+  actorUid = 'admin'
+): Promise<{ id: string; productCode: string }> {
+  const nextId = slugifyProductId(`${product.name} copy`);
+  const nextSku = `${(product.sku || 'F612').slice(0, 24)}-CPY`;
+  const copy: Omit<Product, 'createdAt' | 'updatedAt'> = {
+    ...product,
+    id: nextId,
+    slug: slugifyRoutePart(`${product.name}-copy-${nextId.slice(-4)}`),
+    productCode: undefined,
+    sku: nextSku,
+    name: `${product.name.slice(0, 110)} (Copy)`,
+    status: 'draft',
+    active: false,
+    archived: false,
+    featured: false,
+    ratingAvg: 0,
+    ratingCount: 0,
+    variants: (product.variants || []).map((v) => ({
+      ...v,
+      reservedStock: 0,
+    })),
+  };
+  const { productCode } = await saveProductAdmin(
+    copy,
+    {
+      costPrice: cost?.costPrice ?? 0,
+      internalNotes: cost?.internalNotes ?? '',
+      supplierLink: cost?.supplierLink ?? '',
+      meeshoProductCode: cost?.meeshoProductCode ?? '',
+      sourcingMethod: cost?.sourcingMethod ?? 'own',
+      supplierNotes: cost?.supplierNotes ?? '',
+    },
+    '',
+    true,
+    actorUid
+  );
+  return { id: nextId, productCode };
 }
 
 export async function deleteProductAdmin(productId: string): Promise<void> {
@@ -1103,6 +1253,9 @@ export async function createCustomerOrder(
   const adminSet = new Set<string>();
   const rawItems = orderData.items.slice(0, 30);
 
+  const isGuest = Boolean(orderData.isGuestOrder || orderData.userId === 'guest');
+  const lookupKey = buildOrderTrackingKey(orderData.orderNumber, orderData.phone);
+
   try {
     const txResult = await runTransaction(db, async (tx) => {
       // Load authoritative store config & optional coupon
@@ -1148,7 +1301,7 @@ export async function createCustomerOrder(
 
         if (prodSnap.exists()) {
           const pData = prodSnap.data() as Product;
-          if (!pData.active || pData.archived || pData.manualOutOfStock) {
+          if (!pData.active || pData.archived || pData.manualOutOfStock || getProductStatus(pData) !== 'published') {
             throw new Error(`"${pData.name}" is currently unavailable or out of stock.`);
           }
           // Re-verify price authoritatively from Firestore
@@ -1158,7 +1311,8 @@ export async function createCustomerOrder(
           ownerName = pData.uploadedByName || ownerName;
           ownerPhone = pData.uploadedByPhone || ownerPhone;
 
-          // Atomically reserve variant stock if variant doc exists in subcollection
+          // Atomically reserve variant stock for signed-in verified customers
+          // (Unauthenticated guest checkout checks availability read-only; admin reserves on confirmation.)
           const varRef = doc(db, 'products', item.productId, 'variants', variantId);
           const varSnap = await tx.get(varRef);
           if (varSnap.exists()) {
@@ -1174,30 +1328,32 @@ export async function createCustomerOrder(
                   : `Only ${available} left for "${pData.name}" (${item.size}). Please reduce quantity.`
               );
             }
-            anyVariantReserved = true;
-            pendingVariantUpdates.push({
-              ref: varRef,
-              nextReserved: vData.reservedStock + qty,
-              logPayload: {
-                productId: item.productId,
-                productCode: prodCode,
-                productName: pData.name.slice(0, 120),
-                variantId,
-                size: item.size.slice(0, 32),
-                color: chosenColor.slice(0, 60),
-                prevPhysical: vData.physicalStock,
-                newPhysical: vData.physicalStock,
-                prevReserved: vData.reservedStock,
-                newReserved: vData.reservedStock + qty,
-                delta: -qty,
-                reason: 'order_placed' satisfies InventoryLogReason,
-                orderId,
-                note: `Reserved for order ${orderData.orderNumber}`,
-                actorUid: orderData.userId,
-                actorRole: 'customer',
-                createdAt: serverTimestamp(),
-              },
-            });
+            if (!isGuest) {
+              anyVariantReserved = true;
+              pendingVariantUpdates.push({
+                ref: varRef,
+                nextReserved: vData.reservedStock + qty,
+                logPayload: {
+                  productId: item.productId,
+                  productCode: prodCode,
+                  productName: pData.name.slice(0, 120),
+                  variantId,
+                  size: item.size.slice(0, 32),
+                  color: chosenColor.slice(0, 60),
+                  prevPhysical: vData.physicalStock,
+                  newPhysical: vData.physicalStock,
+                  prevReserved: vData.reservedStock,
+                  newReserved: vData.reservedStock + qty,
+                  delta: -qty,
+                  reason: 'order_placed' satisfies InventoryLogReason,
+                  orderId,
+                  note: `Reserved for order ${orderData.orderNumber}`,
+                  actorUid: orderData.userId,
+                  actorRole: 'customer',
+                  createdAt: serverTimestamp(),
+                },
+              });
+            }
           }
         }
 
@@ -1234,20 +1390,26 @@ export async function createCustomerOrder(
       const authTotal = afterDiscount + authShipping;
       const assignedAdmins = Array.from(adminSet).slice(0, 2);
 
-      // Apply variant reservations atomically
-      for (const upd of pendingVariantUpdates) {
-        tx.update(upd.ref, {
-          reservedStock: upd.nextReserved,
-          updatedAt: serverTimestamp(),
-        });
-        tx.set(doc(db, 'inventoryLogs', makeLogId('ord')), upd.logPayload);
+      // Apply variant reservations atomically for signed-in users
+      if (!isGuest) {
+        for (const upd of pendingVariantUpdates) {
+          tx.update(upd.ref, {
+            reservedStock: upd.nextReserved,
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'inventoryLogs', makeLogId('ord')), upd.logPayload);
+        }
       }
 
+      const paymentMethod = isGuest ? 'COD' : orderData.paymentMethod;
       const payload: Record<string, unknown> = {
         orderNumber: orderData.orderNumber.slice(0, 32),
         trackingId,
-        userId: orderData.userId,
-        customerEmail: orderData.customerEmail.toLowerCase().slice(0, 160),
+        userId: isGuest ? 'guest' : orderData.userId,
+        ...(isGuest ? { isGuestOrder: true } : {}),
+        customerEmail: isGuest
+          ? (orderData.customerEmail || '').toLowerCase().slice(0, 160)
+          : orderData.customerEmail.toLowerCase().slice(0, 160),
         customerName: orderData.customerName.trim().slice(0, 100),
         phone: orderData.phone.trim().slice(0, 15),
         address: orderData.address.trim().slice(0, 300),
@@ -1264,8 +1426,8 @@ export async function createCustomerOrder(
         shippingFee: Math.round(authShipping),
         discount: Math.round(authDiscount),
         total: Math.round(authTotal),
-        paymentMethod: orderData.paymentMethod,
-        paymentStatus: orderData.paymentMethod === 'COD' ? 'cod_pending' : 'pending',
+        paymentMethod,
+        paymentStatus: paymentMethod === 'COD' ? 'cod_pending' : 'pending',
         status: 'placed',
         returnStatus: 'none',
         refundStatus: 'none',
@@ -1279,11 +1441,26 @@ export async function createCustomerOrder(
       if (coupon && authDiscount > 0) {
         payload.couponCode = coupon.code;
       }
-      if (orderData.paymentRef) {
+      if (orderData.paymentRef && !isGuest) {
         payload.paymentRef = orderData.paymentRef.trim().slice(0, 64);
       }
 
       tx.set(doc(db, 'orders', orderId), payload);
+
+      // Sync minimal non-PII public lookup doc for guest/self order tracking
+      if (lookupKey) {
+        tx.set(doc(db, 'orderTracking', lookupKey), {
+          orderNumber: orderData.orderNumber.slice(0, 32),
+          trackingId,
+          status: 'placed',
+          paymentMethod,
+          total: Math.round(authTotal),
+          itemCount: sanitizedItems.reduce((sum, i) => sum + Number(i.quantity || 1), 0),
+          city: orderData.city.trim().slice(0, 80),
+          state: orderData.state.trim().slice(0, 80),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       return {
         orderId,
@@ -1469,9 +1646,40 @@ export async function updateOrderAdmin(
       }
 
       tx.update(orderRef, payload);
+
+      const lookupKey = buildOrderTrackingKey(existingOrder.orderNumber, existingOrder.phone);
+      if (lookupKey) {
+        tx.set(doc(db, 'orderTracking', lookupKey), {
+          orderNumber: existingOrder.orderNumber.slice(0, 32),
+          trackingId: (updates.trackingId ?? existingOrder.trackingId ?? '').trim().slice(0, 64),
+          courierName: (updates.courierName ?? existingOrder.courierName ?? '').trim().slice(0, 60),
+          status: updates.status,
+          paymentMethod: existingOrder.paymentMethod,
+          total: Math.round(existingOrder.total),
+          itemCount: (existingOrder.items || []).reduce((sum, i) => sum + Number(i.quantity || 1), 0),
+          city: existingOrder.city.slice(0, 80),
+          state: existingOrder.state.slice(0, 80),
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function lookupGuestOrderTracking(
+  orderNumber: string,
+  phone: string
+): Promise<OrderTrackingRecord | null> {
+  const key = buildOrderTrackingKey(orderNumber, phone);
+  if (!key) return null;
+  try {
+    const snap = await getDoc(doc(db, 'orderTracking', key));
+    if (!snap.exists()) return null;
+    return snap.data() as OrderTrackingRecord;
+  } catch {
+    return null;
   }
 }
 
@@ -1699,6 +1907,15 @@ export async function deletePartnerInvite(inviteId: string): Promise<void> {
   const path = `partnerInvites/${inviteId}`;
   try {
     await deleteDoc(doc(db, 'partnerInvites', inviteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function removeAdminMember(targetUid: string): Promise<void> {
+  const path = `admins/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', targetUid));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

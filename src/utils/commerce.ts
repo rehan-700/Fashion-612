@@ -317,6 +317,7 @@ export function buildWhatsAppStatusUrl(
     confirmed: `confirmed and is being prepared for dispatch${trackingPart}`,
     processing: `currently being processed and packed${trackingPart}`,
     shipped: `shipped${order.courierName ? ` via ${order.courierName}` : ''}${order.trackingId ? ` (Tracking / AWB: ${order.trackingId})` : ''}`,
+    out_for_delivery: `out for delivery today${order.courierName ? ` via ${order.courierName}` : ''}. Please keep the exact cash ready if it is a COD order`,
     delivered: `delivered${trackingPart}. Thank you for shopping with Fashion 612!`,
     cancelled: 'cancelled as requested',
     returned: 'marked as returned. Our team will contact you after inspection regarding refund or restock status',
@@ -443,4 +444,68 @@ export function parseManualSizes(
     return { nextSizes, added, error: `Maximum ${maxCount} sizes allowed per product.` };
   }
   return { nextSizes, added };
+}
+
+export function buildOrderTrackingKey(orderNumber: string, phone: string): string {
+  const cleanOrder = (orderNumber || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '');
+  const phone10 = normalizePhoneDigits(phone || '');
+  if (!cleanOrder || phone10.length !== 10) return '';
+  return `${cleanOrder}_${phone10}`;
+}
+
+export function parseSizeChartRows(raw?: string): { headers: string[]; rows: string[][] } | null {
+  const text = (raw || '').trim();
+  if (!text) return null;
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return null;
+  const sep = lines[0].includes('|') ? '|' : lines[0].includes('\t') ? '\t' : ',';
+  const splitLine = (line: string) =>
+    line
+      .split(sep)
+      .map((cell) => cell.trim())
+      .filter((cell, idx, arr) => !(cell === '' && (idx === 0 || idx === arr.length - 1)));
+  const headers = splitLine(lines[0]);
+  if (headers.length < 2) return null;
+  const rows = lines
+    .slice(1)
+    .map(splitLine)
+    .filter((r) => r.length >= 2 && r.some((cell) => cell.length > 0));
+  if (rows.length === 0) return null;
+  return { headers, rows };
+}
+
+export function mapAuthErrorMessage(error: unknown, fallback = 'Sign in failed. Please try again.'): string {
+  const code = (error as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed. Please try again when ready.';
+    case 'auth/cancelled-popup-request':
+      return 'Previous sign-in window was cancelled. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Popup was blocked by your browser. Please allow popups for this site or use Email sign-in below.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Email or password did not match. Double-check your details or reset your password.';
+    case 'auth/email-already-in-use':
+      return 'An account already exists with this email. Please sign in instead.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (at least 6 characters).';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Console. Please use Google sign-in for now.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a minute and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your internet connection and try again.';
+    default:
+      return formatFriendlyError(error, fallback);
+  }
 }

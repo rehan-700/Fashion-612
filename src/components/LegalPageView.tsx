@@ -1,6 +1,6 @@
-import { ArrowLeft, MessageCircle, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Instagram, Mail, MapPin, MessageCircle, ShieldCheck } from 'lucide-react';
 import { LegalPageId, StorePublicConfig, StoreSiteTexts } from '../types';
-import { buildWhatsAppDirectUrl } from '../utils/commerce';
+import { buildWhatsAppDirectUrl, normalizeInstagramUrl } from '../utils/commerce';
 
 interface LegalPageViewProps {
   page: LegalPageId;
@@ -110,9 +110,45 @@ export function LegalPageView({
                   </div>
                 </a>
               )}
+              {storeConfig.businessEmail && (
+                <a
+                  href={`mailto:${storeConfig.businessEmail}`}
+                  className="bg-[#FAF9F6] border border-[#E6E2DA] hover:border-[#C9A24B] p-4 flex items-start gap-3 transition-colors"
+                >
+                  <Mail className="w-5 h-5 text-[#A68232] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#111111]">Email Support</p>
+                    <p className="text-xs text-[#5C564E] mt-0.5 break-all">
+                      {storeConfig.businessEmail}
+                    </p>
+                  </div>
+                </a>
+              )}
+              {normalizeInstagramUrl(storeConfig.instagramHandle) && (
+                <a
+                  href={normalizeInstagramUrl(storeConfig.instagramHandle) || '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-[#FAF9F6] border border-[#E6E2DA] hover:border-[#C9A24B] p-4 flex items-start gap-3 transition-colors"
+                >
+                  <Instagram className="w-5 h-5 text-[#A68232] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#111111]">Instagram</p>
+                    <p className="text-xs text-[#5C564E] mt-0.5">
+                      {storeConfig.instagramHandle}
+                    </p>
+                  </div>
+                </a>
+              )}
             </div>
+            {storeConfig.cityAddress && (
+              <div className="flex items-start gap-2 text-xs text-[#5C564E] pt-1">
+                <MapPin className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
+                <span>{storeConfig.cityAddress}</span>
+              </div>
+            )}
             <p className="text-xs text-[#5C564E]">
-              Support hours: Monday – Saturday, 10:00 AM – 7:00 PM IST.
+              Support hours: {storeConfig.supportHours || 'Monday – Sunday, 10:00 AM – 8:00 PM IST'}
             </p>
           </div>
         );
@@ -124,10 +160,10 @@ export function LegalPageView({
             </h1>
             <ul className="space-y-2.5 text-sm text-[#5C564E] list-disc pl-5 leading-relaxed">
               <li>We deliver across serviceable Indian PIN codes.</li>
-              <li>Complimentary shipping is applied on orders above ₹{storeConfig.freeShippingThreshold}; orders below that threshold carry a flat shipping charge of ₹{storeConfig.shippingFee}.</li>
-              <li>Orders are typically processed within 24–48 business hours and delivered in 4–7 business days depending on your location.</li>
+              <li>Free delivery is applied on orders above ₹{storeConfig.freeShippingThreshold}; orders below that threshold carry a flat shipping charge of ₹{storeConfig.shippingFee}.</li>
+              <li>Orders are typically packed within 1–3 working days and delivered in 4–7 working days depending on your location.</li>
               <li>Every order receives a unique Fashion 612 tracking code (<span className="font-mono text-[#111111]">F612-TRK-...</span>) visible inside My Orders.</li>
-              <li>Cash on Delivery (COD) is currently available. Online prepaid checkout (Razorpay) is currently unavailable and will be enabled once connected.</li>
+              <li>Cash on Delivery (COD) is available on all orders.</li>
             </ul>
           </div>
         );
@@ -199,7 +235,7 @@ export function LegalPageView({
       </button>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-        <nav aria-label="Store policies" className="md:col-span-3 flex md:flex-col gap-1 overflow-x-auto pb-1">
+        <nav aria-label="Store policies" className="md:col-span-3 flex md:flex-col gap-1 overflow-x-auto scrollbar-none pb-1">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}

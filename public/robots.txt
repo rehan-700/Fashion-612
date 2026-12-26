@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /my-orders
+Disallow: /wishlist
+
+Sitemap: https://fashion612.netlify.app/sitemap.xml

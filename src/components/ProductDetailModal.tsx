@@ -25,6 +25,7 @@ import {
   calculateDiscountPercent,
   formatINR,
   isValidIndianPincode,
+  parseSizeChartRows,
   resolveLivePartnerContact,
 } from '../utils/commerce';
 import {
@@ -36,6 +37,7 @@ import { createProductReview, fetchProductReviews, formatOrderDate } from '../se
 
 interface ProductDetailModalProps {
   product: Product | null;
+  mode?: 'modal' | 'page';
   relatedProducts?: Product[];
   storeConfig: StorePublicConfig;
   user: User | null;
@@ -50,6 +52,7 @@ interface ProductDetailModalProps {
 
 export function ProductDetailModal({
   product,
+  mode = 'modal',
   relatedProducts = [],
   storeConfig,
   user,
@@ -197,37 +200,45 @@ export function ProductDetailModal({
   const avgRating =
     reviews.length > 0
       ? (reviews.reduce((s, r) => s + r.rating, 0) / reviews.length).toFixed(1)
-      : product.ratingAvg
-      ? product.ratingAvg.toFixed(1)
       : null;
 
-  return (
+  const customSizeChart = parseSizeChartRows(product.sizeChart);
+  const specItems: Array<{ label: string; value: string; mono?: boolean }> = [
+    { label: 'Product Code', value: publicCode, mono: true },
+    ...(product.fabric?.trim() ? [{ label: 'Fabric', value: product.fabric.trim() }] : []),
+    ...(chosenColor && chosenColor !== 'Standard' ? [{ label: 'Colour', value: chosenColor }] : []),
+    ...(product.care?.trim() ? [{ label: 'Care', value: product.care.trim() }] : []),
+    ...(product.packContents?.trim() ? [{ label: 'Pack Contains', value: product.packContents.trim() }] : []),
+    ...(product.dispatchTime?.trim() ? [{ label: 'Dispatch Time', value: product.dispatchTime.trim() }] : []),
+  ];
+
+  const isPage = mode === 'page';
+
+  const cardInner = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pdp-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className={
+        isPage
+          ? 'bg-[#FAF9F6] w-full max-w-6xl mx-auto border border-[#E6E2DA] shadow-sm flex flex-col'
+          : 'animate-modal-in relative bg-[#FAF9F6] w-full max-w-4xl h-[96vh] sm:h-auto sm:max-h-[90vh] shadow-2xl flex flex-col overflow-hidden'
+      }
     >
-      <div className="animate-modal-in relative bg-[#FAF9F6] w-full max-w-4xl h-[96vh] sm:h-auto sm:max-h-[90vh] shadow-2xl flex flex-col overflow-hidden">
-        {/* Always-visible pinned header with Back & Close buttons */}
-        <div className="shrink-0 z-20 bg-white border-b border-[#E6E2DA] px-3 sm:px-5 h-12 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 py-1.5 pr-3 text-sm font-medium text-[#111111] hover:text-[#A68232] transition-colors cursor-pointer shrink-0"
-            aria-label="Go back to collection"
-          >
-            <ArrowLeft className="w-5 h-5" />
-            <span>Back</span>
-          </button>
+      {/* Top breadcrumb / back bar */}
+      <div className="shrink-0 z-20 bg-white border-b border-[#E6E2DA] px-3 sm:px-5 h-12 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 py-1.5 pr-3 text-sm font-medium text-[#111111] hover:text-[#A68232] transition-colors cursor-pointer shrink-0"
+          aria-label="Go back to store"
+        >
+          <ArrowLeft className="w-5 h-5" />
+          <span>{isPage ? 'Back to Shop' : 'Back'}</span>
+        </button>
 
-          <span className="text-xs font-medium text-[#5C564E] truncate">
-            {product.name}
-          </span>
+        <span className="text-xs font-medium text-[#5C564E] truncate">
+          {product.category} / {product.name}
+        </span>
 
+        {!isPage ? (
           <button
             type="button"
             onClick={onClose}
@@ -236,11 +247,14 @@ export function ProductDetailModal({
           >
             <X className="w-5 h-5" />
           </button>
-        </div>
+        ) : (
+          <span className="w-9 shrink-0" aria-hidden="true" />
+        )}
+      </div>
 
-        {/* Scrollable product content */}
-        <div className="flex-1 overflow-y-auto overscroll-contain">
-          <div className="grid grid-cols-1 md:grid-cols-2">
+      {/* Product content */}
+      <div className={isPage ? '' : 'flex-1 overflow-y-auto overscroll-contain'}>
+        <div className="grid grid-cols-1 md:grid-cols-2">
             {/* Left: Multi-Photo Gallery with Zoom */}
             <div className="bg-[#F3F1EC] flex flex-col">
               <div className="aspect-[3/4] md:aspect-auto md:min-h-[460px] flex-1 relative overflow-hidden">
@@ -351,12 +365,21 @@ export function ProductDetailModal({
                 )}
               </div>
 
-              <h2
-                id="pdp-title"
-                className="font-display text-2xl sm:text-3xl font-semibold text-[#111111] leading-tight mb-3 text-balance"
-              >
-                {product.name}
-              </h2>
+              {isPage ? (
+                <h1
+                  id="pdp-title"
+                  className="font-display text-2xl sm:text-4xl font-semibold text-[#111111] leading-tight mb-3 text-balance"
+                >
+                  {product.name}
+                </h1>
+              ) : (
+                <h2
+                  id="pdp-title"
+                  className="font-display text-2xl sm:text-3xl font-semibold text-[#111111] leading-tight mb-3 text-balance"
+                >
+                  {product.name}
+                </h2>
+              )}
 
               <div className="flex items-baseline gap-2.5 tabular-nums pb-4 border-b border-[#E6E2DA]">
                 <span className="text-2xl font-semibold text-[#111111]">
@@ -415,14 +438,16 @@ export function ProductDetailModal({
                   <span className="text-xs font-semibold tracking-wide uppercase text-[#111111]">
                     Select Size
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowSizeGuide((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs text-[#A68232] hover:underline cursor-pointer"
-                  >
-                    <Ruler className="w-3.5 h-3.5" />
-                    <span>{showSizeGuide ? 'Hide Guide' : 'Size Guide'}</span>
-                  </button>
+                  {customSizeChart && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSizeGuide((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs text-[#A68232] hover:underline cursor-pointer"
+                    >
+                      <Ruler className="w-3.5 h-3.5" />
+                      <span>{showSizeGuide ? 'Hide Size Chart' : 'Size Chart'}</span>
+                    </button>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {(product.sizes || ['Free Size']).map((size) => {
@@ -463,23 +488,28 @@ export function ProductDetailModal({
                     ? `Only ${variantStock} left in stock for ${chosenSize}.`
                     : `${variantStock} available for ${chosenSize}`}
                 </p>
-                {showSizeGuide && (
+                {showSizeGuide && customSizeChart && (
                   <div className="mt-3 p-3 bg-[#F3F1EC] text-xs text-[#5C564E] overflow-x-auto">
                     <table className="w-full text-left tabular-nums">
                       <thead>
                         <tr className="border-b border-[#E6E2DA] text-[#111111]">
-                          <th className="py-1 pr-3 font-medium">Size</th>
-                          <th className="py-1 pr-3 font-medium">Bust (in)</th>
-                          <th className="py-1 font-medium">Waist (in)</th>
+                          {customSizeChart.headers.map((h, hi) => (
+                            <th key={`sh-${hi}`} className="py-1 pr-3 font-medium whitespace-nowrap">
+                              {h}
+                            </th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
-                        <tr><td className="py-1 pr-3">XS</td><td className="py-1 pr-3">34</td><td className="py-1">28</td></tr>
-                        <tr><td className="py-1 pr-3">S</td><td className="py-1 pr-3">36</td><td className="py-1">30</td></tr>
-                        <tr><td className="py-1 pr-3">M</td><td className="py-1 pr-3">38</td><td className="py-1">32</td></tr>
-                        <tr><td className="py-1 pr-3">L</td><td className="py-1 pr-3">40</td><td className="py-1">34</td></tr>
-                        <tr><td className="py-1 pr-3">XL</td><td className="py-1 pr-3">42</td><td className="py-1">36</td></tr>
-                        <tr><td className="py-1 pr-3">XXL</td><td className="py-1 pr-3">44</td><td className="py-1">38</td></tr>
+                        {customSizeChart.rows.map((row, ri) => (
+                          <tr key={`sr-${ri}`} className="border-b border-[#E6E2DA]/50 last:border-b-0">
+                            {row.map((cell, ci) => (
+                              <td key={`sc-${ri}-${ci}`} className="py-1 pr-3 whitespace-nowrap">
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
@@ -588,32 +618,26 @@ export function ProductDetailModal({
                 </p>
               )}
 
-              {/* Specifications */}
+              {/* Specifications — only shows fields that are actually filled */}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-3 py-4 border-y border-[#E6E2DA] text-xs mb-4">
-                <div>
-                  <dt className="text-[#5C564E] mb-0.5">Product Code</dt>
-                  <dd className="font-mono font-medium text-[#111111]">{publicCode}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#5C564E] mb-0.5">Fabric</dt>
-                  <dd className="font-medium text-[#111111]">{product.fabric || 'Curated Indian Textile'}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#5C564E] mb-0.5">Colour</dt>
-                  <dd className="font-medium text-[#111111]">{chosenColor}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#5C564E] mb-0.5">Care</dt>
-                  <dd className="font-medium text-[#111111]">{product.care || 'Dry clean recommended'}</dd>
-                </div>
+                {specItems.map((item) => (
+                  <div key={item.label}>
+                    <dt className="text-[#5C564E] mb-0.5">{item.label}</dt>
+                    <dd className={`${item.mono ? 'font-mono' : ''} font-medium text-[#111111]`}>
+                      {item.value}
+                    </dd>
+                  </div>
+                ))}
               </dl>
 
               <div className="flex items-start gap-2.5 bg-[#F3F1EC] p-3 text-xs text-[#3B3630] mb-5">
                 <RotateCcw className="w-4 h-4 text-[#A68232] shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-[#111111]">7-Day Return &amp; Exchange</p>
+                  <p className="font-semibold text-[#111111]">Delivery &amp; Returns</p>
                   <p className="text-[11px] text-[#5C564E] mt-0.5">
-                    Pan-India delivery in 4–7 business days · Cash on Delivery available · Unused items with original tags qualify for inspection-based return or size exchange.
+                    {product.returnPolicy?.trim()
+                      ? product.returnPolicy.trim()
+                      : 'Delivery across India · Cash on Delivery available · 7-day size exchange assistance on unused items with tags.'}
                   </p>
                 </div>
               </div>
@@ -625,7 +649,7 @@ export function ProductDetailModal({
                   className="flex items-center gap-1.5 text-xs font-semibold text-[#111111] mb-2"
                 >
                   <Truck className="w-3.5 h-3.5 text-[#A68232]" />
-                  <span>Check Pan-India Delivery</span>
+                  <span>Check Delivery PIN Code</span>
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -650,7 +674,7 @@ export function ProductDetailModal({
                 </div>
                 {pinStatus === 'ok' && (
                   <p className="text-xs text-[#2D6A4F] mt-1.5">
-                    Delivery available to {pin}. Estimated arrival in 4–7 business days · COD &amp; UPI accepted.
+                    Delivery available to {pin}. Estimated arrival in 4–7 business days · Cash on Delivery Available.
                   </p>
                 )}
                 {pinStatus === 'invalid' && (
@@ -782,7 +806,11 @@ export function ProductDetailModal({
         </div>
 
         {/* Mobile Pinned Purchase Bar: Heart + Add to Bag + Direct Buy Now */}
-        <div className="sm:hidden shrink-0 bg-white border-t border-[#E6E2DA] px-3 py-2.5 flex items-center gap-2">
+        <div
+          className={`sm:hidden ${
+            isPage ? 'sticky bottom-[60px] z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]' : 'shrink-0'
+          } bg-white border-t border-[#E6E2DA] px-3 py-2.5 flex items-center gap-2`}
+        >
           <button
             type="button"
             onClick={() => onToggleWishlist(product.id)}
@@ -824,6 +852,27 @@ export function ProductDetailModal({
           </button>
         </div>
       </div>
+  );
+
+  if (isPage) {
+    return (
+      <section className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 py-0 sm:py-8">
+        {cardInner}
+      </section>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pdp-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {cardInner}
     </div>
   );
 }

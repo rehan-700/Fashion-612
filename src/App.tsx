@@ -15,9 +15,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import {
@@ -26,7 +31,6 @@ import {
   CATEGORY_THUMBNAILS,
   DEFAULT_SITE_TEXTS,
   DEFAULT_STORE_CONFIG,
-  STARTER_PRODUCTS,
 } from './constants';
 import {
   AppView,
@@ -50,7 +54,11 @@ import {
   fetchWishlistIds,
   toggleWishlistDoc,
 } from './services/store';
-import { isValidIndianPincode, resolveCategoryNames } from './utils/commerce';
+import {
+  isValidIndianPincode,
+  mapAuthErrorMessage,
+  resolveCategoryNames,
+} from './utils/commerce';
 import {
   buildVariantId,
   filterAndSortCatalog,
@@ -59,14 +67,34 @@ import {
   getProductColors,
   getVariantAvailableStock,
 } from './utils/inventory';
+import {
+  buildCategoryPath,
+  buildLegalPath,
+  buildProductPath,
+  matchCategoryBySlug,
+  matchProductBySlug,
+  parseRoute,
+  RouteMatch,
+} from './utils/router';
+import {
+  applySeoMeta,
+  buildCategorySeo,
+  buildHomeJsonLd,
+  buildLegalSeo,
+  buildProductSeo,
+  DEFAULT_DESCRIPTION,
+  DEFAULT_OG_IMAGE,
+  DEFAULT_TITLE,
+} from './utils/seo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { ProductCard } from './components/ProductCard';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { CartDrawer } from './components/CartDrawer';
-import { LoginView } from './components/LoginView';
+import { AuthActionResult, LoginView } from './components/LoginView';
 import { AccountView } from './components/AccountView';
+import { GuestTrackOrderView } from './components/GuestTrackOrderView';
 import { AdminView } from './components/AdminView';
 import { AuthOnboardingGate } from './components/AuthOnboardingGate';
 import { LegalPageView } from './components/LegalPageView';
@@ -91,9 +119,9 @@ function readStoredJson<T>(key: string, fallback: T): T {
 }
 
 function FashionStoreApp() {
-  const [view, setView] = useState<AppView>('store');
-  const [legalPage, setLegalPage] = useState<LegalPageId>('about');
-  const [accountInitialTab, setAccountInitialTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
+  const [route, setRoute] = useState<RouteMatch>(() =>
+    typeof window !== 'undefined' ? parseRoute(window.location.pathname) : { view: 'home' }
+  );
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -104,8 +132,9 @@ function FashionStoreApp() {
   const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(DEFAULT_STORE_CONFIG);
   const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(DEFAULT_SITE_TEXTS);
   const [customCategories, setCustomCategories] = useState<StoreCategory[]>([]);
-  const [products, setProducts] = useState<Product[]>(STARTER_PRODUCTS);
-  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
 
   const [activeCategory, setActiveCategory] = useState<ProductCategory | 'All'>('All');
   const [collectionTag, setCollectionTag] = useState<'all' | 'new' | 'sale' | 'bestsellers'>('all');
@@ -131,65 +160,89 @@ function FashionStoreApp() {
   const [cartOpen, setCartOpen] = useState(false);
   const [directBuyItem, setDirectBuyItem] = useState<CartItem | null>(null);
   const [cartInitialStep, setCartInitialStep] = useState<'bag' | 'checkout'>('bag');
-  const [gateDismissed, setGateDismissed] = useState(false);
+  const [gateDismissed, setGateDismissed] = useState(true);
   const [gateIntentMessage, setGateIntentMessage] = useState('');
   const [wishlistIds, setWishlistIds] = useState<string[]>(() =>
     readStoredJson<string[]>(WISHLIST_STORAGE_KEY, [])
   );
   const [bagToast, setBagToast] = useState('');
+  const [accountTab, setAccountTab] = useState<'orders' | 'wishlist' | 'profile'>('orders');
 
   const catalogRef = useRef<HTMLElement | null>(null);
   const storyRef = useRef<HTMLElement | null>(null);
   const categoryRailRef = useRef<HTMLElement | null>(null);
   const signInInFlightRef = useRef(false);
-  const isModalPushedRef = useRef(false);
 
-  // Android hardware / browser Back button support for modals, drawers & subviews
-  useEffect(() => {
-    const anyOverlayOpen = Boolean(selectedProduct) || cartOpen || deliveryModalOpen;
-    const onSubView = view !== 'store';
-    if (anyOverlayOpen || onSubView) {
-      if (!isModalPushedRef.current) {
-        window.history.pushState({ fashion612Nav: true }, '');
-        isModalPushedRef.current = true;
+  const navigatePath = useCallback((path: string, replace = false) => {
+    if (typeof window === 'undefined') return;
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    if (window.location.pathname !== normalized) {
+      if (replace) {
+        window.history.replaceState({}, '', normalized);
+      } else {
+        window.history.pushState({}, '', normalized);
       }
-    } else {
-      isModalPushedRef.current = false;
     }
-  }, [selectedProduct, cartOpen, deliveryModalOpen, view]);
+    const next = parseRoute(normalized);
+    setRoute(next);
+    if (next.view === 'cart') {
+      setCartInitialStep('bag');
+      setCartOpen(true);
+    } else if (next.view === 'checkout') {
+      setCartInitialStep('checkout');
+      setCartOpen(true);
+    } else {
+      setCartOpen(false);
+      if (next.view === 'my-orders') setAccountTab('orders');
+      if (next.view === 'wishlist') setAccountTab('wishlist');
+      if (next.view === 'account') setAccountTab('profile');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
 
+  // Sync browser Back/Forward buttons
   useEffect(() => {
     const onPopState = () => {
-      if (selectedProduct) {
-        setSelectedProduct(null);
-        isModalPushedRef.current = false;
-        return;
-      }
-      if (cartOpen) {
+      const next = parseRoute(window.location.pathname);
+      setRoute(next);
+      if (next.view === 'cart') {
+        setCartInitialStep('bag');
+        setCartOpen(true);
+      } else if (next.view === 'checkout') {
+        setCartInitialStep('checkout');
+        setCartOpen(true);
+      } else {
         setCartOpen(false);
-        isModalPushedRef.current = false;
-        return;
-      }
-      if (deliveryModalOpen) {
-        setDeliveryModalOpen(false);
-        isModalPushedRef.current = false;
-        return;
-      }
-      if (view !== 'store') {
-        setView('store');
-        isModalPushedRef.current = false;
+        if (next.view === 'my-orders') setAccountTab('orders');
+        if (next.view === 'wishlist') setAccountTab('wishlist');
+        if (next.view === 'account') setAccountTab('profile');
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [selectedProduct, cartOpen, deliveryModalOpen, view]);
+  }, []);
+
+  // Open CartDrawer if user landed directly on /cart or /checkout
+  useEffect(() => {
+    if (route.view === 'cart') {
+      setCartInitialStep('bag');
+      setCartOpen(true);
+    } else if (route.view === 'checkout') {
+      setCartInitialStep('checkout');
+      setCartOpen(true);
+    }
+  }, [route.view]);
 
   const refreshCatalog = useCallback(async () => {
-    const live = await fetchPublicProducts();
-    if (live.length > 0) {
+    try {
+      setCatalogError(false);
+      const live = await fetchPublicProducts();
       setProducts(live);
-    } else {
-      setProducts(STARTER_PRODUCTS);
+    } catch {
+      setCatalogError(true);
+      setProducts([]);
+    } finally {
+      setCatalogLoaded(true);
     }
   }, []);
 
@@ -202,6 +255,88 @@ function FashionStoreApp() {
     refreshCatalog();
   }, [refreshCatalog]);
 
+  const availableCategories = useMemo(
+    () =>
+      resolveCategoryNames(
+        CATEGORIES,
+        customCategories,
+        products.map((p) => p.category)
+      ),
+    [customCategories, products]
+  );
+
+  // Sync activeCategory when route is /category/:slug or /
+  useEffect(() => {
+    if (route.view === 'category') {
+      const matched = matchCategoryBySlug(availableCategories, route.categorySlug);
+      if (matched) {
+        setActiveCategory(matched as ProductCategory | 'All');
+      }
+    } else if (route.view === 'home') {
+      setActiveCategory('All');
+    }
+  }, [route, availableCategories]);
+
+  const routedProduct = useMemo(() => {
+    if (route.view !== 'product') return null;
+    return matchProductBySlug(products, route.productSlug);
+  }, [route, products]);
+
+  // Dynamic client-side SEO meta & JSON-LD
+  useEffect(() => {
+    if (route.view === 'product' && routedProduct) {
+      applySeoMeta(buildProductSeo(routedProduct));
+    } else if (route.view === 'category') {
+      const matched = matchCategoryBySlug(availableCategories, route.categorySlug);
+      applySeoMeta(buildCategorySeo(matched || route.categorySlug));
+    } else if (route.view === 'legal') {
+      applySeoMeta(buildLegalSeo(route.legalPage));
+    } else if (
+      route.view === 'admin' ||
+      route.view === 'account' ||
+      route.view === 'my-orders' ||
+      route.view === 'cart' ||
+      route.view === 'checkout' ||
+      route.view === 'wishlist'
+    ) {
+      applySeoMeta({
+        title: `${
+          route.view === 'admin'
+            ? 'Admin'
+            : route.view === 'cart'
+            ? 'Shopping Bag'
+            : route.view === 'checkout'
+            ? 'Checkout'
+            : route.view === 'wishlist'
+            ? 'My Wishlist'
+            : route.view === 'my-orders'
+            ? 'Track Order'
+            : 'My Account'
+        } | Fashion 612`,
+        description: DEFAULT_DESCRIPTION,
+        canonicalPath: window.location.pathname,
+        image: DEFAULT_OG_IMAGE,
+        robots: 'noindex, nofollow',
+      });
+    } else if (route.view === 'login' || route.view === 'signup') {
+      applySeoMeta({
+        title: `${route.view === 'signup' ? 'Sign Up' : 'Sign In'} | Fashion 612`,
+        description: 'Sign in or create your Fashion 612 account to view orders, addresses, and wishlist.',
+        canonicalPath: route.view === 'signup' ? '/signup' : '/login',
+        image: DEFAULT_OG_IMAGE,
+        robots: 'noindex, nofollow',
+      });
+    } else {
+      applySeoMeta({
+        title: DEFAULT_TITLE,
+        description: DEFAULT_DESCRIPTION,
+        canonicalPath: '/',
+        image: DEFAULT_OG_IMAGE,
+        jsonLd: buildHomeJsonLd(),
+      });
+    }
+  }, [route, routedProduct, availableCategories]);
+
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -211,7 +346,6 @@ function FashionStoreApp() {
         const expectedUid = nextUser.uid;
         setProfileReady(false);
         try {
-          // Resolve admin role independently so a profile/wishlist read failure can never clear isAdmin.
           const [adminRes, profRes, wishRes] = await Promise.allSettled([
             checkAndClaimAdmin(nextUser),
             fetchUserProfile(nextUser.uid),
@@ -238,25 +372,6 @@ function FashionStoreApp() {
     });
     return unsub;
   }, []);
-
-  // Resume pending direct "Buy Now" once a customer signs in with a completed profile
-  useEffect(() => {
-    if (!directBuyItem || !authReady || !user || !profileReady || isAdmin || cartOpen) return;
-    const isComplete = Boolean(
-      (profile?.displayName || '').trim().length >= 2 &&
-        (profile?.phone || '').replace(/\D/g, '').length >= 10 &&
-        (profile?.address || '').trim().length >= 6 &&
-        (profile?.city || '').trim().length >= 2 &&
-        /^[1-9][0-9]{5}$/.test((profile?.pincode || '').trim()) &&
-        profile?.termsAccepted === true
-    );
-    if (isComplete) {
-      setGateDismissed(true);
-      setGateIntentMessage('');
-      setCartInitialStep('checkout');
-      setCartOpen(true);
-    }
-  }, [directBuyItem, authReady, user, profileReady, profile, isAdmin, cartOpen]);
 
   // Persist guest cart, wishlist & delivery PIN locally
   useEffect(() => {
@@ -288,80 +403,82 @@ function FashionStoreApp() {
     window.setTimeout(() => setBagToast(''), 2200);
   };
 
-  const classifyAuthError = (err: unknown): { ok: false; cancelled?: boolean; error?: string; code: string } => {
+  const classifyAuthError = (
+    err: unknown
+  ): AuthActionResult => {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code)
         : '';
     const msg = err instanceof Error ? err.message : '';
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     const isInAppBrowser = /Instagram|FBAN|FBAV|WhatsApp|Line\/|Twitter|Snapchat/i.test(ua);
 
-    if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
-      return { ok: false, cancelled: true, code: 'auth/cancelled-popup-request' };
-    }
-    if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-      return {
-        ok: false,
-        code: 'auth/unauthorized-domain',
-        error: `Google sign-in is blocked because "${host}" is not authorized in Firebase. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
-      };
-    }
-    if (code === 'auth/operation-not-allowed') {
-      return {
-        ok: false,
-        code,
-        error: 'Google sign-in is currently disabled in Firebase Console. Enable Google under Authentication → Sign-in method.',
-      };
-    }
-    if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
-      return {
-        ok: false,
-        cancelled: true,
-        code: 'auth/popup-closed-by-user',
-        error: isInAppBrowser
-          ? 'In-app browsers (WhatsApp/Instagram) block Google sign-in. Open this link in Chrome or Safari and tap Continue with Google.'
-          : 'Sign-in window was closed before finishing. Tap Continue with Google to try again.',
-      };
-    }
     if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment' ||
-      msg.includes('popup-blocked')
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('cancelled-popup-request') ||
+      code === 'auth/popup-closed-by-user' ||
+      msg.includes('popup-closed-by-user')
     ) {
       return {
         ok: false,
-        code: code || 'auth/popup-blocked',
+        cancelled: true,
+        code: code || 'auth/popup-closed-by-user',
         error: isInAppBrowser
-          ? 'Please open this website in Chrome or Safari to sign in with Google.'
-          : 'Your browser blocked the Google sign-in popup. Allow popups for this site and tap Continue with Google again.',
+          ? 'In-app browsers block Google sign-in. Open this link in Chrome/Safari or sign in with email.'
+          : 'Sign-in window closed. Tap Continue with Google to try again.',
       };
     }
-    if (code === 'auth/network-request-failed') {
+
+    if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
       return {
         ok: false,
-        code,
-        error: 'Network error during sign-in. Check your internet connection and try again.',
+        code: 'auth/popup-blocked',
+        error: isInAppBrowser
+          ? 'Please open this site in Chrome or Safari, or use email sign-in below.'
+          : 'Popup was blocked by your browser. Allow popups or use email sign-in.',
       };
     }
+
     return {
       ok: false,
       code,
-      error: isInAppBrowser
-        ? 'Please open this link in Chrome or Safari and tap Continue with Google.'
-        : code
-        ? `Could not complete Google sign-in (${code}). Please try again.`
-        : 'Could not complete Google sign-in. Please allow popups for this site and try again.',
+      error: mapAuthErrorMessage(err),
     };
   };
 
-  const handleSignInGoogle = async (): Promise<{
-    ok: boolean;
-    cancelled?: boolean;
-    error?: string;
-    code?: string;
-  }> => {
+  const handlePostSignIn = async (signedUser: User, fromAuthPage: boolean) => {
+    try {
+      const [adminRes, profRes] = await Promise.allSettled([
+        checkAndClaimAdmin(signedUser),
+        fetchUserProfile(signedUser.uid),
+      ]);
+      const adminFlag = adminRes.status === 'fulfilled' ? adminRes.value : false;
+      const userProf = profRes.status === 'fulfilled' ? profRes.value : null;
+      setIsAdmin(adminFlag);
+      setProfile(userProf);
+      setProfileReady(true);
+      const incomplete =
+        !userProf?.phone ||
+        !userProf?.address ||
+        !userProf?.pincode ||
+        !userProf?.termsAccepted;
+      if (adminFlag) {
+        setGateDismissed(true);
+        setGateIntentMessage('');
+        setCartOpen(false);
+        setDirectBuyItem(null);
+        navigatePath('/admin');
+      } else if (fromAuthPage) {
+        setAccountTab(incomplete ? 'profile' : 'orders');
+        navigatePath(incomplete ? '/account' : '/my-orders');
+      }
+    } catch {
+      // onAuthStateChanged will finish resolving state
+    }
+  };
+
+  const handleSignInGoogle = async (): Promise<AuthActionResult> => {
     if (signInInFlightRef.current) {
       return { ok: false, cancelled: true };
     }
@@ -369,37 +486,10 @@ function FashionStoreApp() {
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
-        // Google Sign-In succeeded. Resolve role/profile independently (deduplicated
-        // inside checkAndClaimAdmin) so transient Firestore errors can never fail login.
-        try {
-          const [adminRes, profRes] = await Promise.allSettled([
-            checkAndClaimAdmin(result.user),
-            fetchUserProfile(result.user.uid),
-          ]);
-          const adminFlag = adminRes.status === 'fulfilled' ? adminRes.value : false;
-          const userProf = profRes.status === 'fulfilled' ? profRes.value : null;
-          setIsAdmin(adminFlag);
-          setProfile(userProf);
-          setProfileReady(true);
-          const incomplete =
-            !userProf?.phone ||
-            !userProf?.address ||
-            !userProf?.pincode ||
-            !userProf?.termsAccepted;
-          if (adminFlag) {
-            setGateDismissed(true);
-            setGateIntentMessage('');
-            setCartOpen(false);
-            setDirectBuyItem(null);
-            setSelectedProduct(null);
-            setView('admin');
-          } else if (view === 'login') {
-            setAccountInitialTab(incomplete ? 'profile' : 'orders');
-            setView('account');
-          }
-        } catch {
-          // onAuthStateChanged listener will continue resolving session state cleanly.
-        }
+        await handlePostSignIn(
+          result.user,
+          route.view === 'login' || route.view === 'signup'
+        );
         showToast('Signed in successfully!');
       }
       return { ok: true };
@@ -410,9 +500,86 @@ function FashionStoreApp() {
     }
   };
 
+  const handleSignInEmail = async (
+    email: string,
+    password: string
+  ): Promise<AuthActionResult> => {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (cred.user) {
+        await handlePostSignIn(
+          cred.user,
+          route.view === 'login' || route.view === 'signup'
+        );
+        showToast('Signed in successfully!');
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapAuthErrorMessage(err) };
+    }
+  };
+
+  const handleSignUpEmail = async (
+    name: string,
+    email: string,
+    password: string
+  ): Promise<AuthActionResult> => {
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (cred.user) {
+        try {
+          await updateProfile(cred.user, { displayName: name.trim() });
+        } catch {
+          // non-fatal
+        }
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // non-fatal; user can resend
+        }
+        showToast('Account created! Please verify your email.');
+        return {
+          ok: true,
+          message:
+            'Account created! We sent a verification link to your email address. You can continue shopping right away.',
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapAuthErrorMessage(err) };
+    }
+  };
+
+  const handleResetPassword = async (email: string): Promise<AuthActionResult> => {
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      return {
+        ok: true,
+        message: 'Password reset link sent. Please check your inbox and spam folder.',
+      };
+    } catch (err) {
+      return { ok: false, error: mapAuthErrorMessage(err) };
+    }
+  };
+
+  const handleResendVerification = async (): Promise<AuthActionResult> => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'Please sign in first.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser);
+      return {
+        ok: true,
+        message: 'Verification email sent. Check your inbox and spam folder.',
+      };
+    } catch (err) {
+      return { ok: false, error: mapAuthErrorMessage(err) };
+    }
+  };
+
   const handleSignOut = async () => {
     await signOut(auth);
-    setView('store');
+    navigatePath('/');
   };
 
   const buildCartItem = (
@@ -459,15 +626,14 @@ function FashionStoreApp() {
       const idx = prev.findIndex((item) => getCartItemKey(item) === targetKey);
       if (idx >= 0) {
         const nextQty = Math.min(available, Math.min(20, prev[idx].quantity + quantity));
-        return prev.map((item, i) =>
-          i === idx ? { ...item, quantity: nextQty } : item
-        );
+        return prev.map((item, i) => (i === idx ? { ...item, quantity: nextQty } : item));
       }
       return [...prev, buildCartItem(product, size, chosenColor, Math.min(quantity, available))];
     });
     showToast(`Added ${product.name} (${size}) to bag`);
   };
 
+  // Guest checkout enabled — no sign-in wall for customers
   const handleBuyNow = (
     product: Product,
     size: string,
@@ -475,9 +641,7 @@ function FashionStoreApp() {
     quantity = 1
   ) => {
     if (isAdmin) {
-      setSelectedProduct(null);
-      setGateIntentMessage('');
-      setGateDismissed(false);
+      navigatePath('/admin');
       return;
     }
     const chosenColor = (color || getPrimaryColor(product)).trim();
@@ -487,15 +651,11 @@ function FashionStoreApp() {
       return;
     }
     const item = buildCartItem(product, size, chosenColor, Math.min(quantity, available));
-    setSelectedProduct(null);
     setDirectBuyItem(item);
     setCartInitialStep('checkout');
-    if (!user) {
-      setGateIntentMessage('Sign in to complete your order directly.');
-      setGateDismissed(false);
-      return;
-    }
     setCartOpen(true);
+    window.history.pushState({}, '', '/checkout');
+    setRoute({ view: 'checkout' });
   };
 
   const handleUpdateQty = (
@@ -512,7 +672,8 @@ function FashionStoreApp() {
       prev
         .map((item) => {
           if (getCartItemKey(item) !== targetKey) return item;
-          const next = delta > 0 ? Math.min(maxAllowed, item.quantity + delta) : item.quantity + delta;
+          const next =
+            delta > 0 ? Math.min(maxAllowed, item.quantity + delta) : item.quantity + delta;
           return { ...item, quantity: next };
         })
         .filter((item) => item.quantity > 0)
@@ -532,7 +693,7 @@ function FashionStoreApp() {
       ? wishlistIds.filter((id) => id !== productId)
       : [...wishlistIds, productId];
     setWishlistIds(next);
-    if (user) {
+    if (user && user.emailVerified) {
       try {
         await toggleWishlistDoc(user.uid, productId, !exists);
       } catch {
@@ -541,38 +702,32 @@ function FashionStoreApp() {
     }
   };
 
-  const openAccountTab = (tab: 'orders' | 'wishlist' | 'profile') => {
-    setAccountInitialTab(tab);
-    if (tab === 'profile' && !user) {
-      setView('login');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
+  const handleOpenProduct = (product: Product) => {
+    navigatePath(buildProductPath(product));
+  };
+
+  const handleSelectCategory = (cat: ProductCategory | 'All') => {
+    setActiveCategory(cat);
+    if (cat === 'All') {
+      navigatePath('/');
+    } else {
+      navigatePath(buildCategoryPath(cat));
     }
-    setView(tab === 'orders' ? 'track' : 'account');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const scrollToCatalog = (cat?: ProductCategory | 'All') => {
-    if (cat) setActiveCategory(cat);
-    if (view !== 'store') {
-      setView('store');
-      window.setTimeout(() => {
-        catalogRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
-    } else {
+    if (cat) handleSelectCategory(cat);
+    else if (route.view !== 'home' && route.view !== 'category') navigatePath('/');
+    window.setTimeout(() => {
       catalogRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
+    }, 60);
   };
 
   const scrollToStory = () => {
-    if (view !== 'store') {
-      setView('store');
-      window.setTimeout(() => {
-        storyRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 60);
-    } else {
+    if (route.view !== 'home' && route.view !== 'category') navigatePath('/');
+    window.setTimeout(() => {
       storyRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
+    }, 60);
   };
 
   const handleOpenDelivery = () => {
@@ -607,7 +762,17 @@ function FashionStoreApp() {
       collectionTag,
       sortBy,
     });
-  }, [products, activeCategory, searchQuery, minPrice, maxPrice, filterSize, filterColor, collectionTag, sortBy]);
+  }, [
+    products,
+    activeCategory,
+    searchQuery,
+    minPrice,
+    maxPrice,
+    filterSize,
+    filterColor,
+    collectionTag,
+    sortBy,
+  ]);
 
   const availableFilterSizes = useMemo(() => {
     const set = new Set<string>();
@@ -617,9 +782,11 @@ function FashionStoreApp() {
 
   const availableFilterColors = useMemo(() => {
     const set = new Set<string>();
-    products.forEach((p) => getProductColors(p).forEach((c) => {
-      if (c && c !== 'Standard') set.add(c);
-    }));
+    products.forEach((p) =>
+      getProductColors(p).forEach((c) => {
+        if (c && c !== 'Standard') set.add(c);
+      })
+    );
     return Array.from(set).sort();
   }, [products]);
 
@@ -640,15 +807,16 @@ function FashionStoreApp() {
     setFilterSize('');
     setFilterColor('');
     setSortBy('popular');
+    if (route.view === 'category') navigatePath('/');
   };
 
   const relatedProducts = useMemo(() => {
-    if (!selectedProduct) return [];
-    const others = products.filter((p) => p.id !== selectedProduct.id && p.active && !p.archived);
-    const sameCat = others.filter((p) => p.category === selectedProduct.category);
-    const diffCat = others.filter((p) => p.category !== selectedProduct.category);
+    if (!routedProduct) return [];
+    const others = products.filter((p) => p.id !== routedProduct.id);
+    const sameCat = others.filter((p) => p.category === routedProduct.category);
+    const diffCat = others.filter((p) => p.category !== routedProduct.category);
     return [...sameCat, ...diffCat].slice(0, 4);
-  }, [products, selectedProduct]);
+  }, [products, routedProduct]);
 
   const cartCount = cart.reduce((s, item) => s + item.quantity, 0);
   const firstName =
@@ -659,16 +827,6 @@ function FashionStoreApp() {
   const deliveryLabel = activePin
     ? `Delivering to ${activeCity ? `${activeCity} - ` : ''}${activePin}`
     : siteTexts.deliveryEmptyLabel;
-
-  const availableCategories = useMemo(
-    () =>
-      resolveCategoryNames(
-        CATEGORIES,
-        customCategories,
-        products.map((p) => p.category)
-      ),
-    [customCategories, products]
-  );
 
   const getCategoryThumb = (key: ProductCategory | 'All'): string => {
     if (key === 'All') return CATEGORY_THUMBNAILS.All;
@@ -688,7 +846,29 @@ function FashionStoreApp() {
     ...availableCategories.map((c) => ({ key: c, label: c })),
   ];
 
-  if (view === 'admin' && user && isAdmin) {
+  // Map RouteMatch -> Header AppView
+  const headerActiveView: AppView =
+    route.view === 'admin'
+      ? 'admin'
+      : route.view === 'login' || route.view === 'signup'
+      ? 'login'
+      : route.view === 'legal'
+      ? 'legal'
+      : route.view === 'my-orders'
+      ? 'track'
+      : route.view === 'account' || route.view === 'wishlist'
+      ? 'account'
+      : 'store';
+
+  const isStorefrontView =
+    route.view === 'home' ||
+    route.view === 'category' ||
+    route.view === 'cart' ||
+    route.view === 'checkout';
+
+  const hasSearch = searchQuery.trim().length > 0;
+
+  if (route.view === 'admin' && user && isAdmin) {
     return (
       <AdminView
         user={user}
@@ -698,16 +878,16 @@ function FashionStoreApp() {
         onSiteTextsChanged={setSiteTexts}
         onCategoriesChanged={setCustomCategories}
         onCatalogChanged={refreshCatalog}
-        onBackToStore={() => setView('store')}
+        onBackToStore={() => navigatePath('/')}
         onSignOut={handleSignOut}
       />
     );
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#111111] pb-16 md:pb-0">
+    <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#111111] pb-16 md:pb-0 overflow-x-hidden">
       <Header
-        activeView={view}
+        activeView={headerActiveView}
         cartCount={cartCount}
         wishlistCount={wishlistIds.length}
         isSignedIn={Boolean(user)}
@@ -719,31 +899,40 @@ function FashionStoreApp() {
         deliveryLabel={deliveryLabel}
         announcement={storeConfig.announcement}
         onNavigate={(next) => {
-          if (next === 'admin' && !isAdmin) {
-            setView(user ? 'account' : 'login');
+          if (next === 'admin') {
+            navigatePath(isAdmin ? '/admin' : user ? '/account' : '/login');
             return;
           }
           if (next === 'account') {
-            openAccountTab('orders');
+            navigatePath(user ? '/account' : '/login');
             return;
           }
           if (next === 'track') {
-            openAccountTab('orders');
+            navigatePath('/my-orders');
             return;
           }
-          setView(next);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          if (next === 'login') {
+            navigatePath('/login');
+            return;
+          }
+          navigatePath('/');
         }}
         onOpenCart={() => {
           setDirectBuyItem(null);
           setCartInitialStep('bag');
           setCartOpen(true);
+          if (route.view !== 'cart') {
+            window.history.pushState({}, '', '/cart');
+            setRoute({ view: 'cart' });
+          }
         }}
-        onOpenWishlist={() => openAccountTab('wishlist')}
+        onOpenWishlist={() => navigatePath('/wishlist')}
         onOpenDelivery={handleOpenDelivery}
         onSearchChange={(q) => {
           setSearchQuery(q);
-          if (view !== 'store') setView('store');
+          if (!isStorefrontView) {
+            navigatePath('/');
+          }
         }}
         onJumpToCatalog={() => scrollToCatalog()}
         onJumpToStory={scrollToStory}
@@ -760,7 +949,10 @@ function FashionStoreApp() {
             type="button"
             onClick={() => {
               setBagToast('');
+              setCartInitialStep('bag');
               setCartOpen(true);
+              window.history.pushState({}, '', '/cart');
+              setRoute({ view: 'cart' });
             }}
             className="text-[#DFBE6F] underline cursor-pointer shrink-0"
           >
@@ -770,42 +962,131 @@ function FashionStoreApp() {
       )}
 
       <main className="flex-1">
-        {view === 'login' && (
+        {/* Protected /admin fallback for non-admins */}
+        {route.view === 'admin' && (!user || !isAdmin) && (
+          <section className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+            <h1 className="font-display text-3xl font-semibold text-[#111111]">
+              Partner Admin Access Only
+            </h1>
+            <p className="text-sm text-[#5C564E]">
+              {!authReady
+                ? 'Checking your access...'
+                : !user
+                ? 'Please sign in with an authorized partner account to open the admin panel.'
+                : 'This account does not have admin access.'}
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              {!user && authReady && (
+                <button
+                  type="button"
+                  onClick={() => navigatePath('/login')}
+                  className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                >
+                  Sign In
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigatePath('/')}
+                className="px-5 py-2.5 border border-[#111111] text-xs font-semibold text-[#111111] cursor-pointer"
+              >
+                Back to Shop
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Login / Sign Up */}
+        {(route.view === 'login' || route.view === 'signup') && (
           <LoginView
+            initialMode={route.view === 'signup' ? 'signup' : 'signin'}
             isSignedIn={Boolean(user)}
             isAdmin={isAdmin}
+            emailVerified={user?.emailVerified ?? true}
             userEmail={user?.email || undefined}
             siteTexts={siteTexts}
             onSignInGoogle={handleSignInGoogle}
+            onSignInEmail={handleSignInEmail}
+            onSignUpEmail={handleSignUpEmail}
+            onResetPassword={handleResetPassword}
+            onResendVerification={handleResendVerification}
+            onSwitchMode={(nextMode) =>
+              navigatePath(nextMode === 'signup' ? '/signup' : '/login', true)
+            }
             onSignOut={handleSignOut}
-            onOpenAdmin={() => setView('admin')}
-            onBack={() => setView('store')}
-            onGoAccount={() => openAccountTab('profile')}
+            onOpenAdmin={() => navigatePath('/admin')}
+            onBack={() => navigatePath('/')}
+            onGoAccount={() => navigatePath('/account')}
           />
         )}
 
-        {view === 'legal' && (
+        {/* Policy / Legal / Contact Pages */}
+        {route.view === 'legal' && (
           <LegalPageView
-            page={legalPage}
+            page={route.legalPage}
             storeConfig={storeConfig}
             siteTexts={siteTexts}
-            onSelectPage={(next) => {
-              setLegalPage(next);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onBack={() => {
-              setView('store');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onSelectPage={(next: LegalPageId) => navigatePath(buildLegalPath(next))}
+            onBack={() => navigatePath('/')}
           />
         )}
 
-        {(view === 'account' || view === 'track') && (
+        {/* Dedicated Full-Page Product View (/product/:slug) */}
+        {route.view === 'product' && (
+          !catalogLoaded ? (
+            <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-pulse">
+                <div className="lg:col-span-6 aspect-[4/5] bg-[#EAE6DF]" />
+                <div className="lg:col-span-6 space-y-4 py-4">
+                  <div className="h-4 w-28 bg-[#EAE6DF]" />
+                  <div className="h-10 w-3/4 bg-[#EAE6DF]" />
+                  <div className="h-8 w-40 bg-[#EAE6DF]" />
+                  <div className="h-24 w-full bg-[#EAE6DF]" />
+                  <div className="h-12 w-full bg-[#EAE6DF]" />
+                </div>
+              </div>
+            </section>
+          ) : routedProduct ? (
+            <ProductDetailModal
+              mode="page"
+              product={routedProduct}
+              relatedProducts={relatedProducts}
+              storeConfig={storeConfig}
+              user={user}
+              isWishlisted={wishlistIds.includes(routedProduct.id)}
+              onClose={() => navigatePath('/')}
+              onSelectRelated={handleOpenProduct}
+              onAddToBag={handleAddToBag}
+              onBuyNow={handleBuyNow}
+              onToggleWishlist={handleToggleWishlist}
+              onRequireLogin={() => navigatePath('/login')}
+            />
+          ) : (
+            <section className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+              <h1 className="font-display text-3xl font-semibold text-[#111111]">
+                Product Not Found
+              </h1>
+              <p className="text-sm text-[#5C564E]">
+                This style may have been removed or is currently unavailable.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigatePath('/')}
+                className="px-6 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+              >
+                Browse All Styles
+              </button>
+            </section>
+          )
+        )}
+
+        {/* My Orders / Guest Track Order */}
+        {route.view === 'my-orders' && (
           !authReady ? (
             <section className="max-w-4xl mx-auto px-4 py-14 text-center text-sm text-[#5C564E]">
-              Loading your Fashion 612 account...
+              Loading your orders...
             </section>
-          ) : user ? (
+          ) : user && user.emailVerified ? (
             <AccountView
               user={user}
               profile={profile}
@@ -814,65 +1095,113 @@ function FashionStoreApp() {
               wishlistIds={wishlistIds}
               storeConfig={storeConfig}
               siteTexts={siteTexts}
-              initialTab={accountInitialTab}
+              initialTab="orders"
               ordersRefreshKey={ordersRefreshKey}
               needsOnboarding={
                 !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
               }
               onTabChange={(nextTab) => {
-                setAccountInitialTab(nextTab);
-                setView(nextTab === 'orders' ? 'track' : 'account');
+                setAccountTab(nextTab);
+                navigatePath(
+                  nextTab === 'orders'
+                    ? '/my-orders'
+                    : nextTab === 'wishlist'
+                    ? '/wishlist'
+                    : '/account'
+                );
               }}
-              onBack={() => setView('store')}
+              onBack={() => navigatePath('/')}
               onSignOut={handleSignOut}
-              onOpenAdmin={() => setView('admin')}
-              onSelectProduct={setSelectedProduct}
+              onOpenAdmin={() => navigatePath('/admin')}
+              onSelectProduct={handleOpenProduct}
               onToggleWishlist={handleToggleWishlist}
               onQuickAdd={(p) =>
                 handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
               }
               onProfileSaved={setProfile}
             />
-          ) : accountInitialTab === 'wishlist' ? (
+          ) : (
+            <GuestTrackOrderView
+              onBack={() => navigatePath('/')}
+              onOpenLogin={() => navigatePath('/login')}
+            />
+          )
+        )}
+
+        {/* Wishlist */}
+        {route.view === 'wishlist' && (
+          user && user.emailVerified ? (
+            <AccountView
+              user={user}
+              profile={profile}
+              isAdmin={isAdmin}
+              products={products}
+              wishlistIds={wishlistIds}
+              storeConfig={storeConfig}
+              siteTexts={siteTexts}
+              initialTab="wishlist"
+              ordersRefreshKey={ordersRefreshKey}
+              needsOnboarding={false}
+              onTabChange={(nextTab) => {
+                setAccountTab(nextTab);
+                navigatePath(
+                  nextTab === 'orders'
+                    ? '/my-orders'
+                    : nextTab === 'wishlist'
+                    ? '/wishlist'
+                    : '/account'
+                );
+              }}
+              onBack={() => navigatePath('/')}
+              onSignOut={handleSignOut}
+              onOpenAdmin={() => navigatePath('/admin')}
+              onSelectProduct={handleOpenProduct}
+              onToggleWishlist={handleToggleWishlist}
+              onQuickAdd={(p) =>
+                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+              }
+              onProfileSaved={setProfile}
+            />
+          ) : (
             <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12">
               <button
                 type="button"
-                onClick={() => setView('store')}
+                onClick={() => navigatePath('/')}
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C564E] hover:text-[#111111] mb-4 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Back to Collection</span>
+                <span>Back to Shop</span>
               </button>
-              <div className="flex items-end justify-between gap-4 pb-6 border-b border-[#E6E2DA] mb-6">
+              <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E6E2DA] mb-6">
                 <div>
                   <p className="text-xs text-[#5C564E] mb-1">Saved Pieces</p>
                   <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#111111]">
                     My Wishlist ({products.filter((p) => wishlistIds.includes(p.id)).length})
                   </h1>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setView('login')}
-                  className="px-4 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
-                >
-                  Sign In to Sync
-                </button>
+                {!user && (
+                  <button
+                    type="button"
+                    onClick={() => navigatePath('/login')}
+                    className="px-4 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                  >
+                    Sign In to Sync
+                  </button>
+                )}
               </div>
               {products.filter((p) => wishlistIds.includes(p.id)).length === 0 ? (
                 <div className="bg-white border border-[#E6E2DA] p-10 text-center space-y-3">
                   <Heart className="w-8 h-8 text-[#C9A24B] mx-auto" />
-                  <h2 className="font-display text-2xl text-[#111111]">
-                    No saved pieces yet
-                  </h2>
+                  <h2 className="font-display text-2xl text-[#111111]">No saved pieces yet</h2>
                   <p className="text-sm text-[#5C564E]">
                     Tap the heart icon on any style to save it here.
                   </p>
                   <button
                     type="button"
-                    onClick={() => setView('store')}
+                    onClick={() => navigatePath('/')}
                     className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
                   >
-                    Explore Collection
+                    Browse Styles
                   </button>
                 </div>
               ) : (
@@ -885,7 +1214,7 @@ function FashionStoreApp() {
                         product={p}
                         offerBadgeText={siteTexts.offerBadgeText}
                         isWishlisted
-                        onSelect={setSelectedProduct}
+                        onSelect={handleOpenProduct}
                         onToggleWishlist={handleToggleWishlist}
                         onQuickAdd={(item) =>
                           handleAddToBag(item, item.sizes[0] || 'Free Size', getPrimaryColor(item))
@@ -895,48 +1224,74 @@ function FashionStoreApp() {
                 </div>
               )}
             </section>
-          ) : (
-            <section className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-16">
-              <button
-                type="button"
-                onClick={() => setView('store')}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5C564E] hover:text-[#111111] mb-4 cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Back to Collection</span>
-              </button>
-              <div className="bg-white border border-[#E6E2DA] p-7 sm:p-9 text-center space-y-4">
-                <Package className="w-10 h-10 text-[#C9A24B] mx-auto" />
-                <h1 className="font-display text-3xl font-semibold text-[#111111]">
-                  My Orders &amp; Tracking
-                </h1>
-                <p className="text-sm text-[#5C564E] leading-relaxed">
-                  Sign in with your Google account to view all your placed orders, live status updates, and courier tracking details.
-                </p>
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setView('login')}
-                    className="w-full sm:w-auto px-6 py-3 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
-                  >
-                    Sign In to View Orders
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setView('store')}
-                    className="w-full sm:w-auto px-6 py-3 border border-[#E6E2DA] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
-                  >
-                    Shop Collection
-                  </button>
-                </div>
-              </div>
-            </section>
           )
         )}
 
-        {view === 'store' && (
+        {/* Account / Profile */}
+        {route.view === 'account' && (
+          !authReady ? (
+            <section className="max-w-4xl mx-auto px-4 py-14 text-center text-sm text-[#5C564E]">
+              Loading your account...
+            </section>
+          ) : user ? (
+            <AccountView
+              user={user}
+              profile={profile}
+              isAdmin={isAdmin}
+              products={products}
+              wishlistIds={wishlistIds}
+              storeConfig={storeConfig}
+              siteTexts={siteTexts}
+              initialTab={accountTab}
+              ordersRefreshKey={ordersRefreshKey}
+              needsOnboarding={
+                !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
+              }
+              onTabChange={(nextTab) => {
+                setAccountTab(nextTab);
+                navigatePath(
+                  nextTab === 'orders'
+                    ? '/my-orders'
+                    : nextTab === 'wishlist'
+                    ? '/wishlist'
+                    : '/account'
+                );
+              }}
+              onBack={() => navigatePath('/')}
+              onSignOut={handleSignOut}
+              onOpenAdmin={() => navigatePath('/admin')}
+              onSelectProduct={handleOpenProduct}
+              onToggleWishlist={handleToggleWishlist}
+              onQuickAdd={(p) =>
+                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+              }
+              onProfileSaved={setProfile}
+            />
+          ) : (
+            <LoginView
+              initialMode="signin"
+              isSignedIn={false}
+              isAdmin={false}
+              siteTexts={siteTexts}
+              onSignInGoogle={handleSignInGoogle}
+              onSignInEmail={handleSignInEmail}
+              onSignUpEmail={handleSignUpEmail}
+              onResetPassword={handleResetPassword}
+              onSwitchMode={(nextMode) =>
+                navigatePath(nextMode === 'signup' ? '/signup' : '/login', true)
+              }
+              onSignOut={handleSignOut}
+              onOpenAdmin={() => navigatePath('/admin')}
+              onBack={() => navigatePath('/')}
+              onGoAccount={() => navigatePath('/account')}
+            />
+          )
+        )}
+
+        {/* Storefront Home / Category / Cart / Checkout underlying feed */}
+        {isStorefrontView && (
           <>
-            {/* Horizontal Quick-Category Thumbnail Rail (screenshot-inspired mobile-first layout) */}
+            {/* Horizontal Quick-Category Thumbnail Rail */}
             <section
               ref={categoryRailRef}
               aria-label="Browse by category"
@@ -946,17 +1301,17 @@ function FashionStoreApp() {
                 <div
                   role="tablist"
                   aria-label="Filter collection by category"
-                  className="flex items-start gap-3 sm:gap-4 overflow-x-auto pb-1.5 -mx-3 px-3 sm:mx-0 sm:px-0"
+                  className="flex items-start gap-3 sm:gap-4 overflow-x-auto scrollbar-none pb-1.5 -mx-3 px-3 sm:mx-0 sm:px-0"
                 >
                   {categoryCards.map(({ key, label }) => {
-                    const active = activeCategory === key;
+                    const active = !hasSearch && activeCategory === key;
                     return (
                       <button
                         key={key}
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setActiveCategory(key)}
+                        onClick={() => handleSelectCategory(key)}
                         className="relative flex flex-col items-center shrink-0 w-[76px] sm:w-[96px] group cursor-pointer focus-visible:outline-none"
                       >
                         <div
@@ -969,6 +1324,7 @@ function FashionStoreApp() {
                           <img
                             src={getCategoryThumb(key)}
                             alt={label}
+                            loading="lazy"
                             referrerPolicy="no-referrer"
                             className={`w-full h-full ${
                               getCategoryThumb(key) === BRAND_LOGO_URL
@@ -996,7 +1352,7 @@ function FashionStoreApp() {
               </div>
             </section>
 
-            {/* Dense Product Feed (2-col mobile / 3-col tablet / 4-col desktop) */}
+            {/* Product Feed (2-col mobile / 3-col tablet / 4-col desktop) */}
             <section
               ref={catalogRef}
               id="collection"
@@ -1006,10 +1362,20 @@ function FashionStoreApp() {
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
                   <div className="min-w-0">
                     <p className="text-[11px] text-[#5C564E]">
-                      {siteTexts.collectionEyebrow} · {filteredProducts.length} styles
+                      {hasSearch
+                        ? `Searching all categories · ${filteredProducts.length} match${
+                            filteredProducts.length === 1 ? '' : 'es'
+                          }`
+                        : catalogLoaded
+                        ? `${siteTexts.collectionEyebrow} · ${filteredProducts.length} styles`
+                        : siteTexts.collectionEyebrow}
                     </p>
                     <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#111111]">
-                      {activeCategory === 'All' ? siteTexts.collectionHeading : activeCategory}
+                      {hasSearch
+                        ? `Results for "${searchQuery.trim()}"`
+                        : activeCategory === 'All'
+                        ? siteTexts.collectionHeading
+                        : activeCategory}
                     </h1>
                   </div>
 
@@ -1044,8 +1410,8 @@ function FashionStoreApp() {
                   </div>
                 </div>
 
-                {/* Collection Tag Filter Pills */}
-                <div className="flex flex-wrap items-center gap-2">
+                {/* Collection Tag Filter Buttons */}
+                <div className="flex overflow-x-auto scrollbar-none items-center gap-2 pb-0.5">
                   {(
                     [
                       { id: 'all', label: 'All Styles' },
@@ -1058,7 +1424,7 @@ function FashionStoreApp() {
                       key={tag.id}
                       type="button"
                       onClick={() => setCollectionTag(tag.id)}
-                      className={`px-3 py-1 text-xs font-medium border transition-colors cursor-pointer ${
+                      className={`px-3 py-1 text-xs font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                         collectionTag === tag.id
                           ? 'bg-[#C9A24B] text-black border-[#C9A24B] font-semibold'
                           : 'bg-white text-[#5C564E] border-[#E6E2DA] hover:border-[#111111] hover:text-[#111111]'
@@ -1067,11 +1433,11 @@ function FashionStoreApp() {
                       {tag.label}
                     </button>
                   ))}
-                  {(activeFilterCount > 0 || activeCategory !== 'All' || searchQuery.trim()) && (
+                  {(activeFilterCount > 0 || activeCategory !== 'All' || hasSearch) && (
                     <button
                       type="button"
                       onClick={clearAllFilters}
-                      className="text-xs font-medium text-[#9E2A2B] hover:underline ml-1 cursor-pointer"
+                      className="text-xs font-medium text-[#9E2A2B] hover:underline ml-1 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Clear Filters
                     </button>
@@ -1156,21 +1522,79 @@ function FashionStoreApp() {
                 )}
               </div>
 
-              {filteredProducts.length === 0 ? (
-                <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA]">
-                  <h2 className="font-display text-2xl text-[#111111] mb-1">
-                    No matching pieces found
+              {/* Clean loading skeleton while real Firestore catalog loads (zero sample flash) */}
+              {!catalogLoaded ? (
+                <div
+                  aria-label="Loading styles"
+                  className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5"
+                >
+                  {Array.from({ length: 8 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white border border-[#E6E2DA] overflow-hidden animate-pulse"
+                    >
+                      <div className="aspect-[3/4] bg-[#EAE6DF]" />
+                      <div className="p-2.5 sm:p-3.5 space-y-2">
+                        <div className="h-3 w-16 bg-[#EAE6DF]" />
+                        <div className="h-4 w-4/5 bg-[#EAE6DF]" />
+                        <div className="h-4 w-1/2 bg-[#EAE6DF]" />
+                        <div className="h-8 w-full bg-[#EAE6DF] mt-2" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : catalogError ? (
+                <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA] space-y-3">
+                  <h2 className="font-display text-2xl text-[#111111]">
+                    Could not load products
                   </h2>
-                  <p className="text-sm text-[#5C564E] mb-5">
-                    Try adjusting or clearing your search and filters.
+                  <p className="text-sm text-[#5C564E]">
+                    Please check your connection and try again.
                   </p>
                   <button
                     type="button"
-                    onClick={clearAllFilters}
-                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                    onClick={refreshCatalog}
+                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
                   >
-                    View All Pieces
+                    Retry
                   </button>
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA]">
+                  <h2 className="font-display text-2xl text-[#111111] mb-1">
+                    {hasSearch
+                      ? `No results for "${searchQuery.trim()}"`
+                      : 'No styles published yet'}
+                  </h2>
+                  <p className="text-sm text-[#5C564E] mb-5">
+                    {hasSearch
+                      ? 'Try another keyword or browse one of our categories below.'
+                      : products.length === 0
+                      ? 'New styles are being added soon. Check back shortly.'
+                      : 'Try clearing your filters to see all available styles.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                    >
+                      View All Styles
+                    </button>
+                    {availableCategories.slice(0, 5).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          handleSelectCategory(cat);
+                        }}
+                        className="px-4 py-2.5 border border-[#DCD6CC] text-xs font-medium text-[#111111] hover:border-[#C9A24B] cursor-pointer"
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4 lg:gap-5">
@@ -1180,7 +1604,7 @@ function FashionStoreApp() {
                       product={product}
                       offerBadgeText={siteTexts.offerBadgeText}
                       isWishlisted={wishlistIds.includes(product.id)}
-                      onSelect={setSelectedProduct}
+                      onSelect={handleOpenProduct}
                       onToggleWishlist={handleToggleWishlist}
                       onQuickAdd={(p) =>
                         handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
@@ -1255,19 +1679,22 @@ function FashionStoreApp() {
         siteTexts={siteTexts}
         categories={availableCategories}
         onNavigate={(next) => {
-          if (next === 'account' || next === 'track') {
-            openAccountTab('orders');
+          if (next === 'account') {
+            navigatePath(user ? '/account' : '/login');
             return;
           }
-          setView(next);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          if (next === 'track') {
+            navigatePath('/my-orders');
+            return;
+          }
+          if (next === 'login') {
+            navigatePath('/login');
+            return;
+          }
+          navigatePath('/');
         }}
         onSelectCategory={(cat) => scrollToCatalog(cat)}
-        onOpenLegal={(page) => {
-          setLegalPage(page);
-          setView('legal');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onOpenLegal={(page) => navigatePath(buildLegalPath(page))}
       />
 
       {/* Slim Mobile Bottom Navigation Bar */}
@@ -1277,15 +1704,9 @@ function FashionStoreApp() {
       >
         <button
           type="button"
-          onClick={() => {
-            setView('store');
-            setActiveCategory('All');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
+          onClick={() => handleSelectCategory('All')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            view === 'store' && activeCategory === 'All'
-              ? 'text-[#A68232]'
-              : 'text-[#5C564E]'
+            route.view === 'home' ? 'text-[#A68232]' : 'text-[#5C564E]'
           }`}
         >
           <Home className="w-5 h-5" />
@@ -1295,15 +1716,13 @@ function FashionStoreApp() {
         <button
           type="button"
           onClick={() => {
-            setView('store');
+            if (!isStorefrontView) navigatePath('/');
             window.setTimeout(() => {
               categoryRailRef.current?.scrollIntoView({ behavior: 'smooth' });
             }, 40);
           }}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            view === 'store' && activeCategory !== 'All'
-              ? 'text-[#A68232]'
-              : 'text-[#5C564E]'
+            route.view === 'category' ? 'text-[#A68232]' : 'text-[#5C564E]'
           }`}
         >
           <LayoutGrid className="w-5 h-5" />
@@ -1312,11 +1731,9 @@ function FashionStoreApp() {
 
         <button
           type="button"
-          onClick={() => openAccountTab('wishlist')}
+          onClick={() => navigatePath('/wishlist')}
           className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            view === 'account' && accountInitialTab === 'wishlist'
-              ? 'text-[#A68232]'
-              : 'text-[#5C564E]'
+            route.view === 'wishlist' ? 'text-[#A68232]' : 'text-[#5C564E]'
           }`}
         >
           <Heart className="w-5 h-5" />
@@ -1325,11 +1742,9 @@ function FashionStoreApp() {
 
         <button
           type="button"
-          onClick={() => openAccountTab('orders')}
+          onClick={() => navigatePath('/my-orders')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            (view === 'account' || view === 'track') && accountInitialTab === 'orders'
-              ? 'text-[#A68232]'
-              : 'text-[#5C564E]'
+            route.view === 'my-orders' ? 'text-[#A68232]' : 'text-[#5C564E]'
           }`}
         >
           <Package className="w-5 h-5" />
@@ -1338,9 +1753,9 @@ function FashionStoreApp() {
 
         <button
           type="button"
-          onClick={() => openAccountTab('profile')}
+          onClick={() => navigatePath(user ? '/account' : '/login')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            view === 'login' || (view === 'account' && accountInitialTab === 'profile')
+            route.view === 'login' || route.view === 'signup' || route.view === 'account'
               ? 'text-[#A68232]'
               : 'text-[#5C564E]'
           }`}
@@ -1420,24 +1835,6 @@ function FashionStoreApp() {
         </div>
       )}
 
-      <ProductDetailModal
-        product={selectedProduct}
-        relatedProducts={relatedProducts}
-        storeConfig={storeConfig}
-        user={user}
-        isWishlisted={selectedProduct ? wishlistIds.includes(selectedProduct.id) : false}
-        onClose={() => setSelectedProduct(null)}
-        onSelectRelated={setSelectedProduct}
-        onAddToBag={handleAddToBag}
-        onBuyNow={handleBuyNow}
-        onToggleWishlist={handleToggleWishlist}
-        onRequireLogin={() => {
-          setSelectedProduct(null);
-          setGateIntentMessage('Sign in to post a customer review.');
-          setGateDismissed(false);
-        }}
-      />
-
       <CartDrawer
         open={cartOpen}
         items={cart}
@@ -1453,6 +1850,9 @@ function FashionStoreApp() {
           setCartOpen(false);
           setDirectBuyItem(null);
           setCartInitialStep('bag');
+          if (route.view === 'cart' || route.view === 'checkout') {
+            navigatePath('/');
+          }
         }}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
@@ -1460,19 +1860,25 @@ function FashionStoreApp() {
         onOpenAdmin={() => {
           setCartOpen(false);
           setDirectBuyItem(null);
-          setView('admin');
+          navigatePath('/admin');
+        }}
+        onOpenLogin={() => {
+          setCartOpen(false);
+          setDirectBuyItem(null);
+          navigatePath('/login');
         }}
         onSignOut={handleSignOut}
         onSignInGoogle={handleSignInGoogle}
         onProfileSaved={setProfile}
         onOrderPlaced={() => {
           setOrdersRefreshKey((n) => n + 1);
-          showToast('Order placed! View status in My Orders.');
+          showToast('Order placed! Track it anytime in My Orders.');
         }}
         onViewOrders={() => {
+          setCartOpen(false);
           setDirectBuyItem(null);
           setCartInitialStep('bag');
-          openAccountTab('orders');
+          navigatePath('/my-orders');
         }}
       />
 
@@ -1493,7 +1899,7 @@ function FashionStoreApp() {
         onOpenAdmin={() => {
           setGateDismissed(true);
           setGateIntentMessage('');
-          setView('admin');
+          navigatePath('/admin');
         }}
         onSignInGoogle={handleSignInGoogle}
         onSignOut={handleSignOut}
@@ -1503,10 +1909,6 @@ function FashionStoreApp() {
           setGateDismissed(true);
           setGateIntentMessage('');
           showToast('Welcome to Fashion 612!');
-          if (directBuyItem) {
-            setCartInitialStep('checkout');
-            setCartOpen(true);
-          }
         }}
       />
     </div>

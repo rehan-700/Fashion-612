@@ -3,10 +3,42 @@ import {
   Order,
   OrderStatus,
   Product,
+  ProductStatus,
   ProductVariant,
 } from '../types';
 
 export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+const LEGACY_TEST_PRODUCT_SNIPPETS = [
+  'kaise chal raha haj',
+  'kaise chal raha hai',
+  'loose fit tshirt',
+  'kyun nhi ho rahi padhai',
+];
+
+export function isLegacyTestProduct(product: Pick<Product, 'name' | 'description' | 'id'>): boolean {
+  const name = (product.name || '').trim().toLowerCase();
+  const desc = (product.description || '').trim().toLowerCase();
+  const id = (product.id || '').trim().toLowerCase();
+  return LEGACY_TEST_PRODUCT_SNIPPETS.some(
+    (snippet) => name.includes(snippet) || desc.includes(snippet) || id.includes('kaise-chal-raha')
+  );
+}
+
+export function getProductStatus(product: Pick<Product, 'status' | 'active' | 'archived'>): ProductStatus {
+  if (product.status === 'draft' || product.status === 'published' || product.status === 'hidden') {
+    return product.status;
+  }
+  if (product.archived || !product.active) return 'hidden';
+  return 'published';
+}
+
+export function isCustomerVisibleProduct(product: Pick<Product, 'status' | 'active' | 'archived' | 'name' | 'description' | 'id'>): boolean {
+  if (isLegacyTestProduct(product)) return false;
+  if (product.archived) return false;
+  const status = getProductStatus(product);
+  return status === 'published' && product.active !== false;
+}
 
 export function formatProductCode(sequence: number): string {
   const safe = Math.max(1, Math.floor(Number.isFinite(sequence) ? sequence : 1));
@@ -130,13 +162,13 @@ export function findVariant(
 }
 
 export function isProductPurchasable(product: Product): boolean {
-  if (!product.active || product.archived || product.manualOutOfStock) return false;
+  if (!isCustomerVisibleProduct(product) || product.manualOutOfStock) return false;
   return getProductAvailableStock(product) > 0;
 }
 
 export function isVariantPurchasable(product: Product, variant: ProductVariant | null): boolean {
   if (!variant) return false;
-  if (!product.active || product.archived || product.manualOutOfStock) return false;
+  if (!isCustomerVisibleProduct(product) || product.manualOutOfStock) return false;
   if (variant.manualOutOfStock) return false;
   return computeVariantAvailable(variant) > 0;
 }
@@ -243,6 +275,8 @@ export function getOrderStatusLabel(status: OrderStatus): string {
       return 'Processing';
     case 'shipped':
       return 'Shipped';
+    case 'out_for_delivery':
+      return 'Out for Delivery';
     case 'delivered':
       return 'Delivered';
     case 'cancelled':
@@ -255,11 +289,12 @@ export function getOrderStatusLabel(status: OrderStatus): string {
 }
 
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  placed: ['confirmed', 'processing', 'shipped', 'cancelled'],
-  pending: ['confirmed', 'processing', 'shipped', 'cancelled'],
-  confirmed: ['processing', 'shipped', 'cancelled'],
-  processing: ['shipped', 'cancelled'],
-  shipped: ['delivered', 'returned'],
+  placed: ['confirmed', 'processing', 'shipped', 'out_for_delivery', 'cancelled'],
+  pending: ['confirmed', 'processing', 'shipped', 'out_for_delivery', 'cancelled'],
+  confirmed: ['processing', 'shipped', 'out_for_delivery', 'cancelled'],
+  processing: ['shipped', 'out_for_delivery', 'cancelled'],
+  shipped: ['out_for_delivery', 'delivered', 'returned'],
+  out_for_delivery: ['delivered', 'returned'],
   delivered: ['returned'],
   cancelled: [],
   returned: [],
@@ -287,7 +322,11 @@ export function planOrderInventoryTransition(
   const reserved = Boolean(order.stockReserved);
   const deducted = Boolean(order.stockDeducted);
 
-  if ((nextStatus === 'shipped' || nextStatus === 'delivered') && reserved && !deducted) {
+  if (
+    (nextStatus === 'shipped' || nextStatus === 'out_for_delivery' || nextStatus === 'delivered') &&
+    reserved &&
+    !deducted
+  ) {
     return {
       action: 'deduct_shipped',
       nextStockReserved: false,
@@ -356,8 +395,9 @@ export function filterAndSortCatalog(
   const targetColor = (options.color || '').trim().toLowerCase();
 
   const filtered = products.filter((p) => {
-    if (p.archived || !p.active) return false;
-    if (options.category !== 'All' && (p.category || '').toLowerCase() !== options.category.toLowerCase()) {
+    if (!isCustomerVisibleProduct(p)) return false;
+    // When a search query is active, search the ENTIRE catalog ignoring the selected category tab.
+    if (!q && options.category !== 'All' && (p.category || '').toLowerCase() !== options.category.toLowerCase()) {
       return false;
     }
     if (minP !== null && p.price < minP) return false;
@@ -378,18 +418,24 @@ export function filterAndSortCatalog(
       if (!(p.mrp > p.price)) return false;
     } else if (options.collectionTag === 'bestsellers') {
       const badge = (p.badge || '').toLowerCase();
-      if (!badge.includes('best') && (p.ratingCount ?? 0) < 12) return false;
+      if (!badge.includes('best') && (p.ratingCount ?? 0) < 1) return false;
     }
     if (!q) return true;
-    return (
-      (p.name || '').toLowerCase().includes(q) ||
-      (p.productCode || '').toLowerCase().includes(q) ||
-      (p.sku || '').toLowerCase().includes(q) ||
-      (p.category || '').toLowerCase().includes(q) ||
-      (p.fabric || '').toLowerCase().includes(q) ||
-      (p.color || '').toLowerCase().includes(q) ||
-      getProductColors(p).some((c) => c.toLowerCase().includes(q))
-    );
+    const terms = q.split(/\s+/).filter(Boolean);
+    const haystack = [
+      p.name || '',
+      p.productCode || '',
+      p.sku || '',
+      p.category || '',
+      p.fabric || '',
+      p.description || '',
+      p.color || '',
+      ...getProductColors(p),
+      ...(p.sizes || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
   });
 
   if (options.sortBy === 'price-asc') {
@@ -403,21 +449,27 @@ export function filterAndSortCatalog(
   }
   if (options.sortBy === 'popular') {
     return [...filtered].sort(
-      (a, b) => (b.ratingCount ?? 0) - (a.ratingCount ?? 0) || (b.ratingAvg ?? 0) - (a.ratingAvg ?? 0)
+      (a, b) =>
+        (b.ratingCount ?? 0) - (a.ratingCount ?? 0) ||
+        (b.ratingAvg ?? 0) - (a.ratingAvg ?? 0) ||
+        extractTimestampMs(b.createdAt) - extractTimestampMs(a.createdAt)
     );
   }
   return [...filtered].sort(
-    (a, b) => Number(b.featured) - Number(a.featured) || (b.ratingCount ?? 0) - (a.ratingCount ?? 0)
+    (a, b) =>
+      Number(b.featured) - Number(a.featured) ||
+      extractTimestampMs(b.createdAt) - extractTimestampMs(a.createdAt)
   );
 }
 
 /**
  * Defensive sanitizer that strips any private/internal supplier keys from public product objects
- * so Meesho codes, cost prices, or supplier notes can never leak into public UI state.
+ * so supplier links, Meesho codes, cost prices, or supplier notes can never leak into public UI state.
  */
 export function stripPrivateProductFields<T extends Record<string, unknown>>(obj: T): Product {
   const copy: Record<string, unknown> = { ...obj };
   delete copy.meeshoProductCode;
+  delete copy.supplierLink;
   delete copy.costPrice;
   delete copy.internalNotes;
   delete copy.sourcingMethod;

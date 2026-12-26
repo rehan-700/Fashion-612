@@ -71,7 +71,14 @@ interface AccountViewProps {
   onProfileSaved: (updated: UserProfile) => void;
 }
 
-const ORDER_STEPS: OrderStatus[] = ['placed', 'confirmed', 'processing', 'shipped', 'delivered'];
+const ORDER_STEPS: OrderStatus[] = [
+  'placed',
+  'confirmed',
+  'processing',
+  'shipped',
+  'out_for_delivery',
+  'delivered',
+];
 
 function getStepIndex(status: OrderStatus): number {
   if (status === 'placed' || status === 'pending') return 0;
@@ -439,7 +446,7 @@ export function AccountView({
       )}
 
       {/* Interactive Tab Bar */}
-      <div className="flex items-center gap-1 mt-6 mb-8 bg-[#F3F1EC] p-1 w-fit max-w-full overflow-x-auto">
+      <div className="flex items-center gap-1 mt-6 mb-8 bg-[#F3F1EC] p-1 w-fit max-w-full overflow-x-auto scrollbar-none">
         {(
           [
             { id: 'orders', label: `Orders (${orders.length})` },
@@ -602,7 +609,7 @@ export function AccountView({
 
                     {/* Progress Track */}
                     {order.status !== 'cancelled' && order.status !== 'returned' && (
-                      <div className="grid grid-cols-5 gap-1.5 sm:gap-2 py-4 border-b border-[#E6E2DA]/70">
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 py-4 border-b border-[#E6E2DA]/70">
                         {ORDER_STEPS.map((st, idx) => {
                           const reached = idx <= stepIdx;
                           return (

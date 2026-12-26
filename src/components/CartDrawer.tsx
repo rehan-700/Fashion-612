@@ -65,6 +65,7 @@ interface CartDrawerProps {
   onRemoveItem: (productId: string, size: string, color?: string) => void;
   onClearCart: () => void;
   onOpenAdmin: () => void;
+  onOpenLogin?: () => void;
   onSignOut: () => Promise<void>;
   onSignInGoogle: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; code?: string }>;
   onProfileSaved: (updated: UserProfile) => void;
@@ -90,6 +91,7 @@ export function CartDrawer({
   onRemoveItem,
   onClearCart,
   onOpenAdmin,
+  onOpenLogin,
   onSignOut,
   onSignInGoogle,
   onProfileSaved,
@@ -124,7 +126,7 @@ export function CartDrawer({
 
   const activeItems = directItem ? [directItem] : items;
   const stockIssues = products.length > 0 ? validateCartAgainstStock(activeItems, products) : [];
-  const razorpayStatus = getRazorpayGatewayStatus(storeConfig);
+  void getRazorpayGatewayStatus;
   const codEnabled = storeConfig.codEnabled !== false;
 
   useEffect(() => {
@@ -226,16 +228,12 @@ export function CartDrawer({
     e.preventDefault();
     if (placing) return;
     setFormError('');
-    if (!user) {
-      setFormError('Please sign in / sign up with Google before placing an order.');
-      return;
-    }
-    if (isAdmin) {
+    if (user && isAdmin) {
       setFormError('Admin emails can only be used in the Partner Admin panel, not for customer orders.');
       return;
     }
     if (!codEnabled) {
-      setFormError('Cash on Delivery is currently paused. Online payments are not yet connected.');
+      setFormError('Cash on Delivery is currently paused. Please check back soon.');
       return;
     }
     if (stockIssues.length > 0) {
@@ -265,14 +263,15 @@ export function CartDrawer({
     }
     if (!profile?.termsAccepted && !termsAccepted) {
       setFormError(
-        'Please tick the Terms & Conditions checkbox confirming your details are shared only for your order.'
+        'Please tick the privacy terms checkbox confirming your delivery details are correct.'
       );
       return;
     }
 
+    const isGuest = !user || !user.emailVerified;
     setPlacing(true);
     const orderNumber = generateOrderNumber();
-    const idempotencyKey = `idem_${user.uid.slice(0, 8)}_${Date.now()}`;
+    const idempotencyKey = `idem_${isGuest ? 'guest' : user.uid.slice(0, 8)}_${Date.now()}`;
     const cleanPhone = normalizePhoneDigits(phone);
     const orderItems = activeItems.map((i) => ({
       productId: i.productId,
@@ -293,8 +292,9 @@ export function CartDrawer({
     try {
       const result = await createCustomerOrder({
         orderNumber,
-        userId: user.uid,
-        customerEmail: user.email || '',
+        userId: isGuest ? 'guest' : user.uid,
+        isGuestOrder: isGuest,
+        customerEmail: isGuest ? '' : user.email || '',
         customerName: fullName.trim(),
         phone: cleanPhone,
         address: combinedAddress,
@@ -316,36 +316,58 @@ export function CartDrawer({
         termsAccepted: true,
       });
 
-      await upsertUserProfile(user, {
-        displayName: fullName.trim(),
-        phone: cleanPhone,
-        address: combinedAddress,
-        city: city.trim(),
-        state: stateName,
-        pincode: pincode.trim(),
-        termsAccepted: true,
-      });
-
-      onProfileSaved({
-        userId: user.uid,
-        email: user.email || '',
-        displayName: fullName.trim(),
-        phone: cleanPhone,
-        address: combinedAddress,
-        city: city.trim(),
-        state: stateName,
-        pincode: pincode.trim(),
-        termsAccepted: true,
-        termsAcceptedAt: profile?.termsAcceptedAt || new Date(),
-        createdAt: profile?.createdAt,
-      });
+      if (!isGuest && user) {
+        try {
+          await upsertUserProfile(user, {
+            displayName: fullName.trim(),
+            phone: cleanPhone,
+            address: combinedAddress,
+            city: city.trim(),
+            state: stateName,
+            pincode: pincode.trim(),
+            termsAccepted: true,
+          });
+          onProfileSaved({
+            userId: user.uid,
+            email: user.email || '',
+            displayName: fullName.trim(),
+            phone: cleanPhone,
+            address: combinedAddress,
+            city: city.trim(),
+            state: stateName,
+            pincode: pincode.trim(),
+            termsAccepted: true,
+            termsAcceptedAt: profile?.termsAcceptedAt || new Date(),
+            createdAt: profile?.createdAt,
+          });
+        } catch {
+          // Non-fatal: order already succeeded
+        }
+      } else {
+        try {
+          const raw = localStorage.getItem('f612_guest_orders_v1');
+          const list: Array<{ orderNumber: string; phone: string; total: number; createdAt: string }> = raw
+            ? JSON.parse(raw)
+            : [];
+          list.unshift({
+            orderNumber,
+            phone: cleanPhone,
+            total: result.total,
+            createdAt: new Date().toISOString(),
+          });
+          localStorage.setItem('f612_guest_orders_v1', JSON.stringify(list.slice(0, 10)));
+        } catch {
+          // ignore storage errors
+        }
+      }
 
       const created: Order = {
         id: result.orderId,
         orderNumber,
         trackingId: result.trackingId,
-        userId: user.uid,
-        customerEmail: user.email || '',
+        userId: isGuest ? 'guest' : user.uid,
+        isGuestOrder: isGuest,
+        customerEmail: isGuest ? '' : user.email || '',
         customerName: fullName.trim(),
         phone: cleanPhone,
         address: combinedAddress,
@@ -611,53 +633,10 @@ export function CartDrawer({
           </>
         )}
 
-        {/* Step 2: Mandatory Sign-Up + Full Buyer Details + Terms & Conditions */}
+        {/* Step 2: Guest COD Checkout or Signed-in Checkout (no sign-in wall!) */}
         {step === 'checkout' && (
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
-            {!user ? (
-              <div className="bg-white border border-[#E6E2DA] p-5 text-center space-y-4">
-                <ShieldCheck className="w-10 h-10 text-[#C9A24B] mx-auto" />
-                <div>
-                  <h3 className="font-display text-2xl text-[#111111] mb-1">
-                    {siteTexts.checkoutGateTitle}
-                  </h3>
-                  <p className="text-xs text-[#5C564E] leading-relaxed">
-                    {siteTexts.checkoutGateSubtitle}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={async () => {
-                    if (signingIn) return;
-                    setAuthError('');
-                    setSigningIn(true);
-                    try {
-                      const res = await onSignInGoogle();
-                      if (!res.ok && res.error) {
-                        setAuthError(res.error);
-                      }
-                    } finally {
-                      setSigningIn(false);
-                    }
-                  }}
-                  className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {signingIn ? 'Signing in with Google...' : 'Continue with Google'}
-                </button>
-
-                {authError && (
-                  <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 text-left leading-relaxed break-words">
-                    {authError}
-                  </p>
-                )}
-
-                <div className="pt-3 border-t border-[#E6E2DA] text-[11px] text-[#5C564E] text-left leading-relaxed">
-                  <strong className="text-[#111111]">Privacy Promise:</strong> Your name, mobile number, and full delivery address are visible only to Fashion 612 admins and used strictly to ship your order.
-                </div>
-              </div>
-            ) : isAdmin ? (
+            {user && isAdmin ? (
               <div className="bg-white border border-[#E6E2DA] p-5 text-center space-y-4">
                 <div className="w-11 h-11 mx-auto bg-black text-[#DFBE6F] flex items-center justify-center">
                   <Shield className="w-5 h-5" />
@@ -667,7 +646,7 @@ export function CartDrawer({
                     Admin Email Cannot Order
                   </h3>
                   <p className="text-xs text-[#5C564E] leading-relaxed">
-                    <strong>{user.email}</strong> is registered as a Fashion 612 Admin email. Please sign out and sign in with a separate customer Google account to buy products.
+                    <strong>{user.email}</strong> is registered as a Fashion 612 Admin email. Please sign out and sign in with a separate customer account or place a guest order.
                   </p>
                 </div>
                 <button
@@ -685,11 +664,49 @@ export function CartDrawer({
                   onClick={onSignOut}
                   className="w-full py-2.5 border border-[#E6E2DA] bg-[#FAF9F6] text-xs font-medium text-[#111111] hover:border-[#111111] transition-colors cursor-pointer"
                 >
-                  Sign Out &amp; Use Customer Account
+                  Sign Out &amp; Continue as Customer
                 </button>
               </div>
             ) : (
               <form id="checkout-form" onSubmit={handlePlaceOrder} className="space-y-4">
+                {!user && (
+                  <div className="bg-white border border-[#E6E2DA] p-3 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-semibold text-[#111111]">Guest Checkout (COD)</p>
+                      <p className="text-[11px] text-[#5C564E]">
+                        No account needed — just enter your delivery details below.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={async () => {
+                        if (onOpenLogin) {
+                          onClose();
+                          onOpenLogin();
+                          return;
+                        }
+                        if (signingIn) return;
+                        setAuthError('');
+                        setSigningIn(true);
+                        try {
+                          const res = await onSignInGoogle();
+                          if (!res.ok && res.error) setAuthError(res.error);
+                        } finally {
+                          setSigningIn(false);
+                        }
+                      }}
+                      className="shrink-0 px-2.5 py-1.5 border border-[#111111] text-[11px] font-semibold text-[#111111] hover:bg-black hover:text-white transition-colors cursor-pointer"
+                    >
+                      {signingIn ? 'Signing in…' : 'Sign In'}
+                    </button>
+                  </div>
+                )}
+                {authError && (
+                  <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 text-left leading-relaxed break-words">
+                    {authError}
+                  </p>
+                )}
                 {directItem && (
                   <div className="bg-white border border-[#E6E2DA] p-3 flex items-center gap-3">
                     <img
@@ -890,7 +907,7 @@ export function CartDrawer({
                   />
                 </div>
 
-                {/* Payment Method — Honest COD-First Production State */}
+                {/* Payment Method — Cash on Delivery Available */}
                 <fieldset className="pt-1 space-y-2">
                   <legend className="text-xs font-semibold uppercase tracking-wide text-[#111111] mb-1">
                     Payment Method
@@ -910,18 +927,9 @@ export function CartDrawer({
                         Cash on Delivery (COD) {codEnabled ? '— Available' : '— Paused'}
                       </div>
                       <div className={`text-[11px] mt-0.5 ${codEnabled ? 'text-[#DFBE6F]' : 'text-[#5C564E]'}`}>
-                        Pay safely at your doorstep when your order arrives.
+                        Pay cash at your doorstep when your order arrives.
                       </div>
                     </button>
-
-                    <div className="p-3 text-left border border-dashed border-[#C9A24B]/60 bg-[#FAF9F6] text-[#5C564E]">
-                      <div className="text-xs font-semibold text-[#111111]">
-                        Online Prepaid Payment (Razorpay) — Currently Unavailable
-                      </div>
-                      <p className="text-[11px] mt-0.5 leading-relaxed">
-                        {razorpayStatus.message}
-                      </p>
-                    </div>
                   </div>
                 </fieldset>
 
@@ -1078,7 +1086,7 @@ export function CartDrawer({
               }}
               className="w-full py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#222222] transition-colors cursor-pointer mb-2.5"
             >
-              View My Orders
+              {user ? 'View My Orders' : 'Track This Order'}
             </button>
 
             <button

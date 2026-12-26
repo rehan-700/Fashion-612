@@ -9,12 +9,15 @@ export interface StoreCategory {
   updatedAt?: unknown;
 }
 
+export type ProductStatus = 'draft' | 'published' | 'hidden';
+
 export type OrderStatus =
   | 'placed'
   | 'pending'
   | 'confirmed'
   | 'processing'
   | 'shipped'
+  | 'out_for_delivery'
   | 'delivered'
   | 'cancelled'
   | 'returned';
@@ -70,6 +73,8 @@ export interface ProductVariant {
 
 export interface Product {
   id: string;
+  /** Clean URL slug for /product/<slug>. */
+  slug?: string;
   /** Permanent, sequential, immutable public Fashion 612 code (e.g. F612-000001). */
   productCode?: string;
   sku: string;
@@ -78,6 +83,10 @@ export interface Product {
   description: string;
   fabric?: string;
   care?: string;
+  sizeChart?: string;
+  packContents?: string;
+  dispatchTime?: string;
+  returnPolicy?: string;
   color?: string;
   colors?: string[];
   price: number;
@@ -89,6 +98,8 @@ export interface Product {
   variants?: ProductVariant[];
   manualOutOfStock?: boolean;
   archived?: boolean;
+  /** Product visibility lifecycle: only 'published' items appear on the public store. */
+  status?: ProductStatus;
   imageUrl: string;
   imageUrls?: string[];
   uploadedByAdminId?: 'partner1' | 'partner2';
@@ -108,6 +119,8 @@ export interface ProductCost {
   productId: string;
   costPrice: number;
   internalNotes?: string;
+  /** Private supplier / source URL — NEVER stored on /products or exposed to customers. */
+  supplierLink?: string;
   /** Private Meesho product code — NEVER stored on /products or exposed to customers. */
   meeshoProductCode?: string;
   sourcingMethod?: SourcingMethod;
@@ -199,6 +212,7 @@ export interface Order {
   id: string;
   orderNumber: string;
   userId: string;
+  isGuestOrder?: boolean;
   customerEmail: string;
   customerName: string;
   phone: string;
@@ -231,6 +245,20 @@ export interface Order {
   trackingId?: string;
   termsAccepted?: boolean;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+/** Non-PII public lookup doc keyed by ORDERNUMBER_PHONE10 for guest order tracking. */
+export interface OrderTrackingRecord {
+  orderNumber: string;
+  trackingId?: string;
+  status: OrderStatus;
+  courierName?: string;
+  paymentMethod: PaymentMethod;
+  total: number;
+  itemCount: number;
+  city: string;
+  state: string;
   updatedAt?: unknown;
 }
 
@@ -274,6 +302,9 @@ export interface StorePublicConfig {
   partnerOnePhone?: string;
   partnerTwoName?: string;
   partnerTwoPhone?: string;
+  businessEmail?: string;
+  cityAddress?: string;
+  supportHours?: string;
   instagramHandle: string;
   facebookUrl?: string;
   youtubeUrl?: string;

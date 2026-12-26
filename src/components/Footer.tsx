@@ -113,24 +113,44 @@ export function Footer({
               {siteTexts.footerDescription}
             </p>
 
-            {/* Partner WhatsApp contacts */}
-            {contactLinks.length > 0 && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-6">
-                {contactLinks.map((c) => (
-                  <a
-                    key={c.href}
-                    href={c.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DFBE6F] hover:text-white transition-colors"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>
-                      {c.label}
-                      {c.phone ? ` (${c.phone})` : ''}
-                    </span>
-                  </a>
-                ))}
+            {/* Partner WhatsApp contacts & business contact details */}
+            {(contactLinks.length > 0 || config.businessEmail || config.cityAddress) && (
+              <div className="space-y-2 mt-6 text-xs">
+                {contactLinks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {contactLinks.map((c) => (
+                      <a
+                        key={c.href}
+                        href={c.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 font-medium text-[#DFBE6F] hover:text-white transition-colors"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>
+                          {c.label}
+                          {c.phone ? ` (${c.phone})` : ''}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {config.businessEmail && (
+                  <p className="text-white/75">
+                    <a
+                      href={`mailto:${config.businessEmail}`}
+                      className="hover:text-[#DFBE6F] transition-colors"
+                    >
+                      {config.businessEmail}
+                    </a>
+                  </p>
+                )}
+                {config.cityAddress && (
+                  <p className="text-white/65">{config.cityAddress}</p>
+                )}
+                {config.supportHours && (
+                  <p className="text-white/55">Support: {config.supportHours}</p>
+                )}
               </div>
             )}
 

@@ -146,25 +146,23 @@ export function ProductCard({
         )}
 
         <div className="mt-auto pt-2 flex items-center justify-between gap-2 text-[11px]">
-          {ratingVal > 0 ? (
+          {ratingCount > 0 && ratingVal > 0 ? (
             <span className="inline-flex items-center gap-1 tabular-nums">
               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2D6A4F] text-white font-semibold leading-none">
                 <span>{ratingVal.toFixed(1)}</span>
                 <Star className="w-2.5 h-2.5 fill-current" />
               </span>
-              {ratingCount > 0 && (
-                <span className="text-[#787168]">({ratingCount})</span>
-              )}
+              <span className="text-[#787168]">({ratingCount})</span>
             </span>
           ) : (
-            <span className="text-[#787168] truncate">{product.category}</span>
-          )}
-
-          {product.badge && (
-            <span className="text-[10px] font-medium text-[#A68232] truncate">
-              {product.badge}
+            <span className="text-[#787168] truncate">
+              {product.badge || 'New'}
             </span>
           )}
+
+          <span className="text-[10px] text-[#787168] truncate">
+            {product.category}
+          </span>
         </div>
       </div>
     </article>

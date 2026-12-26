@@ -307,9 +307,15 @@ export function AuthOnboardingGate({
                   setSigningIn(true);
                   try {
                     const res = await onSignInGoogle();
-                    if (!res.ok && res.error) {
-                      setAuthError(res.error);
+                    if (!res.ok) {
+                      if (res.cancelled) {
+                        setAuthError('Sign-in popup closed. You can try again anytime.');
+                      } else if (res.error) {
+                        setAuthError(res.error);
+                      }
                     }
+                  } catch {
+                    setAuthError('Could not complete Google sign-in. Please try again.');
                   } finally {
                     setSigningIn(false);
                   }
@@ -322,7 +328,7 @@ export function AuthOnboardingGate({
                     d="M21.35 11.1H12v2.9h5.35c-.25 1.5-1.75 4.4-5.35 4.4-3.2 0-5.85-2.65-5.85-5.9s2.65-5.9 5.85-5.9c1.85 0 3.05.8 3.75 1.45l2.55-2.45C16.7 4.1 14.55 3.1 12 3.1 7.05 3.1 3 7.15 3 12.1s4.05 9 9 9c5.2 0 8.65-3.65 8.65-8.8 0-.6-.05-1.05-.15-1.5l.85.3Z"
                   />
                 </svg>
-                <span>{signingIn ? 'Signing in with Google...' : 'Continue with Google'}</span>
+                <span>{signingIn ? 'Signing in…' : 'Continue with Google'}</span>
               </button>
 
               <button
@@ -330,7 +336,7 @@ export function AuthOnboardingGate({
                 onClick={onDismiss}
                 className="w-full py-2.5 text-xs font-semibold text-[#5C564E] hover:text-[#111111] border border-transparent hover:border-[#E6E2DA] transition-colors cursor-pointer"
               >
-                Explore Without Signing In
+                Continue Browsing
               </button>
 
               {displayedAuthError && (

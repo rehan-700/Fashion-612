@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Boxes,
   Check,
+  Copy,
   Database,
   Download,
   Edit3,
@@ -47,6 +48,7 @@ import {
   Product,
   ProductCategory,
   ProductCost,
+  ProductStatus,
   ProductVariant,
   RefundStatus,
   ReturnStatus,
@@ -76,7 +78,9 @@ import {
   computeVariantAvailable,
   getOrderStatusLabel,
   getProductColors,
+  getProductStatus,
   getResolvedVariants,
+  isLegacyTestProduct,
   isLowStock,
   isRevenueEligibleOrder,
 } from '../utils/inventory';
@@ -101,6 +105,7 @@ import {
   deleteCouponAdmin,
   deletePartnerInvite,
   deleteProductAdmin,
+  duplicateProductAdmin,
   fetchAdminsList,
   fetchAllCouponsAdmin,
   fetchAllOrdersAdmin,
@@ -113,6 +118,7 @@ import {
   fetchProductCostsAdmin,
   fetchPublicCategories,
   formatOrderDate,
+  removeAdminMember,
   saveCategoryAdmin,
   saveCouponAdmin,
   saveOrderFinancialAdmin,
@@ -121,6 +127,7 @@ import {
   saveSiteTexts,
   saveStorePublicConfig,
   seedStarterCatalogAdmin,
+  setProductStatusAdmin,
   syncPartnerContactOnProducts,
   toggleProductOOSAdmin,
   updateOrderAdmin,
@@ -229,7 +236,11 @@ export function AdminView({
   const [prodCategory, setProdCategory] = useState<ProductCategory>('Kurtis');
   const [prodDesc, setProdDesc] = useState('');
   const [prodFabric, setProdFabric] = useState('');
-  const [prodCare, setProdCare] = useState('Dry clean recommended');
+  const [prodCare, setProdCare] = useState('');
+  const [prodSizeChart, setProdSizeChart] = useState('');
+  const [prodPackContents, setProdPackContents] = useState('');
+  const [prodDispatchTime, setProdDispatchTime] = useState('');
+  const [prodReturnPolicy, setProdReturnPolicy] = useState('');
   const [prodColor, setProdColor] = useState('');
   const [prodColorsText, setProdColorsText] = useState('');
   const [prodPrice, setProdPrice] = useState('1499');
@@ -237,6 +248,7 @@ export function AdminView({
   const [prodCost, setProdCost] = useState('900');
   const [prodNotes, setProdNotes] = useState('');
   const [prodMeeshoCode, setProdMeeshoCode] = useState('');
+  const [prodSupplierLink, setProdSupplierLink] = useState('');
   const [prodSourcingMethod, setProdSourcingMethod] = useState<SourcingMethod>('own');
   const [prodSupplierNotes, setProdSupplierNotes] = useState('');
   const [prodStock, setProdStock] = useState('10');
@@ -252,8 +264,11 @@ export function AdminView({
   const [prodOwnerId, setProdOwnerId] = useState<'partner1' | 'partner2'>('partner1');
   const [prodBadge, setProdBadge] = useState('');
   const [prodFeatured, setProdFeatured] = useState(true);
-  const [prodActive, setProdActive] = useState(true);
+  const [prodStatus, setProdStatus] = useState<ProductStatus>('draft');
   const [savingProd, setSavingProd] = useState(false);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [busyStatusId, setBusyStatusId] = useState<string | null>(null);
+  const [busyAdminUid, setBusyAdminUid] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Coupon form
@@ -268,6 +283,9 @@ export function AdminView({
   const [cfgP1Phone, setCfgP1Phone] = useState(storeConfig.partnerOnePhone || '');
   const [cfgP2Name, setCfgP2Name] = useState(storeConfig.partnerTwoName || 'Partner 2');
   const [cfgP2Phone, setCfgP2Phone] = useState(storeConfig.partnerTwoPhone || '');
+  const [cfgEmail, setCfgEmail] = useState(storeConfig.businessEmail || '');
+  const [cfgCityAddress, setCfgCityAddress] = useState(storeConfig.cityAddress || '');
+  const [cfgSupportHours, setCfgSupportHours] = useState(storeConfig.supportHours || '');
   const [cfgIg, setCfgIg] = useState(storeConfig.instagramHandle || '');
   const [cfgFb, setCfgFb] = useState(storeConfig.facebookUrl || '');
   const [cfgYt, setCfgYt] = useState(storeConfig.youtubeUrl || '');
@@ -486,6 +504,9 @@ export function AdminView({
     setCfgP1Phone(storeConfig.partnerOnePhone || '');
     setCfgP2Name(storeConfig.partnerTwoName || 'Partner 2');
     setCfgP2Phone(storeConfig.partnerTwoPhone || '');
+    setCfgEmail(storeConfig.businessEmail || '');
+    setCfgCityAddress(storeConfig.cityAddress || '');
+    setCfgSupportHours(storeConfig.supportHours || '');
     setCfgIg(storeConfig.instagramHandle || '');
     setCfgFb(storeConfig.facebookUrl || '');
     setCfgYt(storeConfig.youtubeUrl || '');
@@ -564,7 +585,11 @@ export function AdminView({
     setProdCategory('Kurtis');
     setProdDesc('');
     setProdFabric('');
-    setProdCare('Dry clean recommended');
+    setProdCare('');
+    setProdSizeChart('');
+    setProdPackContents('');
+    setProdDispatchTime('');
+    setProdReturnPolicy('');
     setProdColor('');
     setProdColorsText('');
     setProdPrice('1499');
@@ -572,6 +597,7 @@ export function AdminView({
     setProdCost('900');
     setProdNotes('');
     setProdMeeshoCode('');
+    setProdSupplierLink('');
     setProdSourcingMethod('own');
     setProdSupplierNotes('');
     setProdStock('10');
@@ -588,7 +614,7 @@ export function AdminView({
     setProdOwnerId(defaultOwner);
     setProdBadge('New Arrival');
     setProdFeatured(true);
-    setProdActive(true);
+    setProdStatus('draft');
     setShowProdForm(true);
   };
 
@@ -607,9 +633,13 @@ export function AdminView({
     setProdSku(p.sku);
     setProdName(p.name);
     setProdCategory(p.category);
-    setProdDesc(p.description);
+    setProdDesc(p.description || '');
     setProdFabric(p.fabric || '');
-    setProdCare(p.care || 'Dry clean recommended');
+    setProdCare(p.care || '');
+    setProdSizeChart(p.sizeChart || '');
+    setProdPackContents(p.packContents || '');
+    setProdDispatchTime(p.dispatchTime || '');
+    setProdReturnPolicy(p.returnPolicy || '');
     setProdColor(p.color || colorsList[0] || '');
     setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
     setProdPrice(String(p.price));
@@ -617,6 +647,7 @@ export function AdminView({
     setProdCost(String(c?.costPrice ?? Math.round(p.price * 0.6)));
     setProdNotes(c?.internalNotes || '');
     setProdMeeshoCode(c?.meeshoProductCode || '');
+    setProdSupplierLink(c?.supplierLink || '');
     setProdSourcingMethod(c?.sourcingMethod === 'meesho' ? 'meesho' : 'own');
     setProdSupplierNotes(c?.supplierNotes || '');
     setProdStock(String(p.stock));
@@ -633,7 +664,7 @@ export function AdminView({
     setProdOwnerId(p.uploadedByAdminId === 'partner2' ? 'partner2' : 'partner1');
     setProdBadge(p.badge || '');
     setProdFeatured(p.featured);
-    setProdActive(p.active);
+    setProdStatus(getProductStatus(p));
     setShowProdForm(true);
   };
 
@@ -758,9 +789,13 @@ export function AdminView({
           sku: cleanSku,
           name: cleanName,
           category: prodCategory,
-          description: cleanDesc || 'Curated Fashion 612 piece crafted for comfort and elegance.',
-          fabric: prodFabric,
-          care: prodCare,
+          description: cleanDesc,
+          fabric: prodFabric.trim(),
+          care: prodCare.trim(),
+          sizeChart: prodSizeChart.trim(),
+          packContents: prodPackContents.trim(),
+          dispatchTime: prodDispatchTime.trim(),
+          returnPolicy: prodReturnPolicy.trim(),
           color: cleanColors[0] === 'Standard' ? prodColor : cleanColors[0],
           colors: cleanColors,
           price: priceNum,
@@ -777,12 +812,14 @@ export function AdminView({
           uploadedByPhone: ownerInfo.phone,
           badge: prodBadge,
           featured: prodFeatured,
-          active: prodActive && !prodArchived,
+          status: prodStatus,
+          active: prodStatus === 'published' && !prodArchived,
         },
         {
           costPrice: costNum,
           internalNotes: prodNotes,
           meeshoProductCode: prodMeeshoCode.trim(),
+          supplierLink: prodSupplierLink.trim(),
           sourcingMethod: prodSourcingMethod,
           supplierNotes: prodSupplierNotes.trim(),
         },
@@ -795,8 +832,8 @@ export function AdminView({
       onCatalogChanged();
       showNotice(
         editingProdIsNew
-          ? `Product added (${res?.productCode || 'assigned'}) under ${ownerInfo.name}.`
-          : `Product updated (${res?.productCode || prodCode || ownerInfo.name}).`
+          ? `Product saved as ${prodStatus.toUpperCase()} (${res?.productCode || 'assigned'}).`
+          : `Product updated (${prodStatus.toUpperCase()}).`
       );
     } catch (err) {
       setProdSaveError(formatFriendlyError(err, 'Could not save product. Please check your inputs and try again.'));
@@ -810,6 +847,40 @@ export function AdminView({
     await loadAll();
     onCatalogChanged();
     showNotice('Product removed.');
+  };
+
+  const handleQuickStatusChange = async (p: Product, nextStatus: ProductStatus) => {
+    setBusyStatusId(p.id);
+    try {
+      await setProductStatusAdmin(p.id, nextStatus);
+      await loadAll();
+      onCatalogChanged();
+      showNotice(
+        nextStatus === 'published'
+          ? `"${p.name}" is now Published on the storefront.`
+          : nextStatus === 'hidden'
+          ? `"${p.name}" is now Hidden from customers.`
+          : `"${p.name}" moved to Draft.`
+      );
+    } catch (err) {
+      showNotice(formatFriendlyError(err, 'Could not update product status.'));
+    } finally {
+      setBusyStatusId(null);
+    }
+  };
+
+  const handleDuplicateProduct = async (p: Product) => {
+    setDuplicatingId(p.id);
+    try {
+      const res = await duplicateProductAdmin(p, costs[p.id], user.uid);
+      await loadAll();
+      onCatalogChanged();
+      showNotice(`Duplicated as Draft (${res.productCode}). Edit details before publishing.`);
+    } catch (err) {
+      showNotice(formatFriendlyError(err, 'Could not duplicate product.'));
+    } finally {
+      setDuplicatingId(null);
+    }
   };
 
   const handleAdjustVariantStock = async (
@@ -986,6 +1057,9 @@ export function AdminView({
         partnerOnePhone: p1Phone,
         partnerTwoName: p2Name,
         partnerTwoPhone: p2Phone,
+        businessEmail: cfgEmail.trim(),
+        cityAddress: cfgCityAddress.trim(),
+        supportHours: cfgSupportHours.trim(),
         instagramHandle: cfgIg.trim(),
         facebookUrl: cfgFb.trim(),
         youtubeUrl: cfgYt.trim(),
@@ -1088,7 +1162,28 @@ export function AdminView({
     await createPartnerInvite(inviteEmail, inviteLabel, user.uid);
     setInviteEmail('');
     await loadAll();
-    showNotice('Partner invite created. They gain Admin access after signing in with Google.');
+    showNotice('Partner invite created. They gain Admin access after signing in with Google or a verified email account.');
+  };
+
+  const handleRemoveAdmin = async (member: AdminMember) => {
+    if (member.uid === user.uid) {
+      showNotice('You cannot remove your own admin access.');
+      return;
+    }
+    if (admins.length <= 1) {
+      showNotice('Cannot remove the last remaining admin.');
+      return;
+    }
+    setBusyAdminUid(member.uid);
+    try {
+      await removeAdminMember(member.uid);
+      await loadAll();
+      showNotice(`Removed admin access for ${member.email}.`);
+    } catch (err) {
+      showNotice(formatFriendlyError(err, 'Could not remove admin.'));
+    } finally {
+      setBusyAdminUid(null);
+    }
   };
 
   const handleSaveSiteTexts = async (e: React.FormEvent) => {
@@ -1277,7 +1372,7 @@ export function AdminView({
           </div>
         </div>
 
-        <nav className="flex lg:flex-col overflow-x-auto p-2 lg:p-3 gap-1">
+        <nav className="flex lg:flex-col overflow-x-auto scrollbar-none p-2 lg:p-3 gap-1">
           {(
             [
               { id: 'overview', label: 'Overview' },
@@ -1768,6 +1863,18 @@ export function AdminView({
                         </div>
                         <div>
                           <label className="block text-xs font-semibold mb-1">
+                            Supplier / Source Link (Private)
+                          </label>
+                          <input
+                            type="url"
+                            value={prodSupplierLink}
+                            onChange={(e) => setProdSupplierLink(e.target.value)}
+                            placeholder="https://... (Admin-only, never public)"
+                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">
                             Sourcing Method
                           </label>
                           <select
@@ -1781,7 +1888,7 @@ export function AdminView({
                         </div>
                         <div>
                           <label className="block text-xs font-semibold mb-1">
-                            Private Meesho Product Code
+                            Private Supplier Code
                           </label>
                           <input
                             value={prodMeeshoCode}
@@ -1790,7 +1897,7 @@ export function AdminView({
                             className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#111111]"
                           />
                         </div>
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-xs font-medium mb-1">Supplier Notes (Private)</label>
                           <input
                             value={prodSupplierNotes}
@@ -1813,10 +1920,20 @@ export function AdminView({
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div>
-                        <label className="block text-xs font-medium mb-1">Fabric</label>
+                        <label className="block text-xs font-medium mb-1">Fabric (optional)</label>
                         <input
                           value={prodFabric}
                           onChange={(e) => setProdFabric(e.target.value)}
+                          placeholder="e.g., Cotton, Georgette, Silk"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Care Instructions (optional)</label>
+                        <input
+                          value={prodCare}
+                          onChange={(e) => setProdCare(e.target.value)}
+                          placeholder="Leave blank if not needed"
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
                       </div>
@@ -1843,15 +1960,57 @@ export function AdminView({
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
                       </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Pack Contents (optional)</label>
+                        <input
+                          value={prodPackContents}
+                          onChange={(e) => setProdPackContents(e.target.value)}
+                          placeholder="e.g., 1 Kurti, 1 Pant, 1 Dupatta"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Dispatch Time (optional)</label>
+                        <input
+                          value={prodDispatchTime}
+                          onChange={(e) => setProdDispatchTime(e.target.value)}
+                          placeholder="e.g., Dispatches in 2-3 working days"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Description (optional)</label>
+                        <textarea
+                          rows={3}
+                          value={prodDesc}
+                          onChange={(e) => setProdDesc(e.target.value)}
+                          placeholder="Honest fit, fabric feel, and occasion details for customers."
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">
+                          Size Chart (optional — one row per line, use | or comma)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={prodSizeChart}
+                          onChange={(e) => setProdSizeChart(e.target.value)}
+                          placeholder={'Size | Bust | Waist | Length\nS | 36" | 30" | 44"\nM | 38" | 32" | 44"'}
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-xs font-mono focus:outline-none focus:border-[#111111]"
+                        />
+                      </div>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium mb-1">Description</label>
-                      <textarea
-                        rows={2}
-                        required
-                        value={prodDesc}
-                        onChange={(e) => setProdDesc(e.target.value)}
+                      <label className="block text-xs font-medium mb-1">Return Policy Override (optional)</label>
+                      <input
+                        value={prodReturnPolicy}
+                        onChange={(e) => setProdReturnPolicy(e.target.value)}
+                        placeholder="Leave blank to use store default return policy"
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                       />
                     </div>
@@ -2146,14 +2305,21 @@ export function AdminView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-5 text-xs">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={prodActive}
-                          onChange={(e) => setProdActive(e.target.checked)}
-                        />
-                        <span>Visible on Storefront</span>
-                      </label>
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="prod-status-select" className="font-semibold text-[#111111]">
+                          Status
+                        </label>
+                        <select
+                          id="prod-status-select"
+                          value={prodStatus}
+                          onChange={(e) => setProdStatus(e.target.value as ProductStatus)}
+                          className="border border-[#DCD6CC] bg-white px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:border-[#111111]"
+                        >
+                          <option value="draft">Draft (Not visible)</option>
+                          <option value="published">Published (Live on store)</option>
+                          <option value="hidden">Hidden (Paused)</option>
+                        </select>
+                      </div>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
@@ -2236,6 +2402,8 @@ export function AdminView({
                         filteredProducts.map((p) => {
                           const c = costs[p.id]?.costPrice ?? 0;
                           const m = p.price - c;
+                          const st = getProductStatus(p);
+                          const isTest = isLegacyTestProduct(p);
                           const photoCount =
                             Array.isArray(p.imageUrls) && p.imageUrls.length > 0
                               ? p.imageUrls.length
@@ -2246,7 +2414,7 @@ export function AdminView({
                             p.uploadedByName ||
                             (p.uploadedByAdminId === 'partner2' ? partner2Label : partner1Label);
                           return (
-                            <tr key={p.id}>
+                            <tr key={p.id} className={isTest ? 'bg-[#FDF0F0]/60' : ''}>
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-3 min-w-[200px]">
                                   <img
@@ -2256,7 +2424,14 @@ export function AdminView({
                                     className="w-10 h-12 object-cover object-top bg-[#F3F1EC] shrink-0"
                                   />
                                   <div>
-                                    <div className="font-medium text-[#111111]">{p.name}</div>
+                                    <div className="font-medium text-[#111111] flex flex-wrap items-center gap-1.5">
+                                      <span>{p.name}</span>
+                                      {isTest && (
+                                        <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-[#9E2A2B] text-white uppercase">
+                                          Test item
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="text-[11px] text-[#5C564E]">
                                       <span className="font-mono font-semibold text-[#111111]">
                                         {p.productCode || p.sku}
@@ -2265,8 +2440,18 @@ export function AdminView({
                                     </div>
                                     {costs[p.id]?.meeshoProductCode && (
                                       <div className="text-[10px] font-mono text-[#A68232] mt-0.5">
-                                        Meesho (Private): {costs[p.id].meeshoProductCode}
+                                        Ref (Private): {costs[p.id].meeshoProductCode}
                                       </div>
+                                    )}
+                                    {costs[p.id]?.supplierLink && (
+                                      <a
+                                        href={costs[p.id].supplierLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="block text-[10px] text-[#2D6A4F] hover:underline mt-0.5 truncate max-w-[220px]"
+                                      >
+                                        Supplier Link (Private)
+                                      </a>
                                     )}
                                   </div>
                                 </div>
@@ -2274,7 +2459,7 @@ export function AdminView({
                               <td className="py-3 px-3 whitespace-nowrap">
                                 <span className="font-medium text-[#111111]">{ownerName}</span>
                                 <div className="text-[10px] text-[#5C564E]">
-                                  {costs[p.id]?.sourcingMethod === 'meesho' ? 'Meesho-Sourced' : 'Own Stock'}
+                                  {costs[p.id]?.sourcingMethod === 'meesho' ? 'Sourced' : 'Own Stock'}
                                 </div>
                               </td>
                               <td className="py-3 px-3">{photoCount}</td>
@@ -2291,30 +2476,66 @@ export function AdminView({
                                   </div>
                                 )}
                               </td>
-                              <td className="py-3 px-3">
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleProductOOS(p)}
-                                  className={`text-[11px] font-medium underline cursor-pointer ${
-                                    p.archived
-                                      ? 'text-[#5C564E]'
-                                      : p.manualOutOfStock || p.stock <= 0
-                                      ? 'text-[#9E2A2B]'
-                                      : p.active
-                                      ? 'text-[#2D6A4F]'
-                                      : 'text-[#5C564E]'
-                                  }`}
-                                >
-                                  {p.archived
-                                    ? 'Archived'
-                                    : p.manualOutOfStock
-                                    ? 'Manual OOS'
-                                    : p.active
-                                    ? 'Live'
-                                    : 'Hidden'}
-                                </button>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <div className="flex flex-col items-start gap-1">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                                      p.archived
+                                        ? 'bg-[#E6E2DA] text-[#5C564E]'
+                                        : st === 'published'
+                                        ? 'bg-[#2D6A4F]/15 text-[#2D6A4F]'
+                                        : st === 'draft'
+                                        ? 'bg-[#C9A24B]/20 text-[#8A6920]'
+                                        : 'bg-[#F3F1EC] text-[#5C564E]'
+                                    }`}
+                                  >
+                                    {p.archived ? 'Archived' : st}
+                                  </span>
+                                  {!p.archived && (
+                                    <button
+                                      type="button"
+                                      disabled={busyStatusId === p.id}
+                                      onClick={() =>
+                                        handleQuickStatusChange(
+                                          p,
+                                          st === 'published' ? 'hidden' : 'published'
+                                        )
+                                      }
+                                      className="text-[10px] font-medium text-[#111111] underline hover:text-[#A68232] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {busyStatusId === p.id
+                                        ? 'Saving...'
+                                        : st === 'published'
+                                        ? 'Hide'
+                                        : 'Publish'}
+                                    </button>
+                                  )}
+                                  {!p.archived && st === 'published' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleProductOOS(p)}
+                                      className={`text-[10px] font-medium underline cursor-pointer ${
+                                        p.manualOutOfStock || p.stock <= 0
+                                          ? 'text-[#9E2A2B]'
+                                          : 'text-[#5C564E]'
+                                      }`}
+                                    >
+                                      {p.manualOutOfStock ? 'Mark In Stock' : 'Mark OOS'}
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={duplicatingId === p.id}
+                                  onClick={() => handleDuplicateProduct(p)}
+                                  className="p-1.5 text-[#5C564E] hover:text-[#111111] cursor-pointer disabled:opacity-50"
+                                  aria-label={`Duplicate ${p.name}`}
+                                  title="Duplicate as Draft"
+                                >
+                                  <Copy className="w-4 h-4" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => openEditProduct(p)}
@@ -2825,15 +3046,15 @@ export function AdminView({
                       />
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1 bg-[#F3F1EC] p-1 w-fit">
+                  <div className="flex overflow-x-auto scrollbar-none gap-1 bg-[#F3F1EC] p-1 max-w-full">
                     {(
-                      ['all', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'] as const
+                      ['all', 'placed', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'] as const
                     ).map((st) => (
                       <button
                         key={st}
                         type="button"
                         onClick={() => setOrderFilter(st)}
-                        className={`px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
+                        className={`px-3 py-1.5 text-xs font-medium capitalize whitespace-nowrap shrink-0 cursor-pointer ${
                           orderFilter === st ? 'bg-white text-[#111111] shadow-sm' : 'text-[#5C564E]'
                         }`}
                       >
@@ -2865,8 +3086,13 @@ export function AdminView({
                             <div>
                               <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                                 <span className="font-mono">{order.orderNumber}</span>
+                                {(order.isGuestOrder || order.userId === 'guest') && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-[#C9A24B]/25 text-[#6D5218] uppercase">
+                                    Guest
+                                  </span>
+                                )}
                                 <span className="text-[#5C564E] font-normal">·</span>
-                                <span className="capitalize text-[#A68232]">{order.status}</span>
+                                <span className="capitalize text-[#A68232]">{getOrderStatusLabel(order.status)}</span>
                                 <span className="text-[#5C564E] font-normal">·</span>
                                 <span className="text-xs font-medium text-[#111111]">
                                   Admin: {ownerNames}
@@ -2946,6 +3172,7 @@ export function AdminView({
                                     <option value="confirmed">Confirmed</option>
                                     <option value="processing">Processing</option>
                                     <option value="shipped">Shipped (Deducts Stock)</option>
+                                    <option value="out_for_delivery">Out for Delivery</option>
                                     <option value="delivered">Delivered</option>
                                     <option value="cancelled">Cancelled (Releases Reserve)</option>
                                     <option value="returned">Returned (Manual Restock Only)</option>
@@ -3676,10 +3903,10 @@ export function AdminView({
                 >
                   <div>
                     <h2 className="font-display text-2xl text-[#111111]">
-                      Partner Contacts, Social Media, UPI &amp; Shipping
+                      Partner Contacts, Social Media &amp; Shipping
                     </h2>
                     <p className="text-xs text-[#5C564E] mt-1">
-                      Saving here updates Partner 1/2 WhatsApp numbers everywhere on the website and on existing products. Leave any social media field blank to hide it completely.
+                      Saving here updates Partner 1/2 WhatsApp numbers, business email, city, and support hours everywhere on the website. Leave any social media field blank to hide it.
                     </p>
                   </div>
 
@@ -3798,6 +4025,34 @@ export function AdminView({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                     <div>
+                      <label className="block font-medium mb-1">Business Email</label>
+                      <input
+                        type="email"
+                        value={cfgEmail}
+                        onChange={(e) => setCfgEmail(e.target.value)}
+                        placeholder="support@example.com"
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Support Hours</label>
+                      <input
+                        value={cfgSupportHours}
+                        onChange={(e) => setCfgSupportHours(e.target.value)}
+                        placeholder="e.g., Mon–Sat, 10 AM – 7 PM IST"
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium mb-1">City / Business Address</label>
+                      <input
+                        value={cfgCityAddress}
+                        onChange={(e) => setCfgCityAddress(e.target.value)}
+                        placeholder="e.g., Mumbai, Maharashtra"
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
                       <label className="block font-medium mb-1">Default Business WhatsApp Number</label>
                       <input
                         value={cfgWa}
@@ -3807,11 +4062,13 @@ export function AdminView({
                       />
                     </div>
                     <div>
-                      <label className="block font-medium mb-1">UPI ID (for Pre-paid Orders)</label>
+                      <label className="block font-medium mb-1">
+                        Optional Future UPI ID (Hidden on storefront)
+                      </label>
                       <input
                         value={cfgUpi}
                         onChange={(e) => setCfgUpi(e.target.value)}
-                        placeholder="fashion612@upi"
+                        placeholder="Saved for future online payments"
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm font-mono"
                       />
                     </div>
@@ -3976,7 +4233,7 @@ export function AdminView({
                     Authorized Partner Admins
                   </h2>
                   <p className="text-xs text-[#5C564E]">
-                    Invite your second partner's Google email below. Once they sign in with Google, they automatically unlock full Partner Admin access.
+                    Invite a partner&apos;s email below. Once they sign in with Google (or a verified email account), they automatically unlock Partner Admin access. You can remove any other admin below.
                   </p>
 
                   <form onSubmit={handleInvitePartner} className="flex flex-col sm:flex-row gap-2 text-xs">
@@ -4004,21 +4261,41 @@ export function AdminView({
                   </form>
 
                   <div className="divide-y divide-[#E6E2DA] text-xs">
-                    <div className="py-2.5 flex justify-between">
-                      <span>{PRIMARY_ADMIN_EMAIL}</span>
-                      <span className="text-[#A68232] font-medium">Primary Partner</span>
-                    </div>
-                    {admins
-                      .filter((a) => a.email !== PRIMARY_ADMIN_EMAIL)
-                      .map((a) => (
-                        <div key={a.uid} className="py-2.5 flex justify-between">
-                          <span>{a.email}</span>
-                          <span className="text-[#2D6A4F]">{a.label} · Active</span>
+                    {admins.length === 0 && (
+                      <div className="py-2.5 flex justify-between">
+                        <span>{PRIMARY_ADMIN_EMAIL}</span>
+                        <span className="text-[#A68232] font-medium">Primary Partner</span>
+                      </div>
+                    )}
+                    {admins.map((a) => {
+                      const isSelf = a.uid === user.uid;
+                      const isOnlyAdmin = admins.length <= 1;
+                      const isPrimary = a.email.toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase();
+                      return (
+                        <div key={a.uid} className="py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <span className="break-all font-medium text-[#111111]">{a.email}</span>
+                            <span className="ml-2 text-[#2D6A4F]">
+                              {isPrimary ? 'Primary Partner' : a.label} · Active
+                              {isSelf ? ' (You)' : ''}
+                            </span>
+                          </div>
+                          {!isSelf && !isOnlyAdmin && (
+                            <button
+                              type="button"
+                              disabled={busyAdminUid === a.uid}
+                              onClick={() => handleRemoveAdmin(a)}
+                              className="text-[#9E2A2B] hover:underline cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                              {busyAdminUid === a.uid ? 'Removing...' : 'Remove'}
+                            </button>
+                          )}
                         </div>
-                      ))}
+                      );
+                    })}
                     {invites.map((inv) => (
-                      <div key={inv.id} className="py-2.5 flex items-center justify-between">
-                        <span>
+                      <div key={inv.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <span className="min-w-0 break-all">
                           {inv.email} <span className="text-[#5C564E]">({inv.label} · Pending login)</span>
                         </span>
                         <button
@@ -4028,7 +4305,7 @@ export function AdminView({
                             await loadAll();
                             showNotice('Invite removed.');
                           }}
-                          className="text-[#9E2A2B] hover:underline cursor-pointer"
+                          className="text-[#9E2A2B] hover:underline cursor-pointer shrink-0"
                         >
                           Remove
                         </button>

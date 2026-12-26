@@ -9,6 +9,8 @@ import {
   formatProductCode,
   getCartItemKey,
   getProductAvailableStock,
+  isCustomerVisibleProduct,
+  isLegacyTestProduct,
   isLowStock,
   isProductPurchasable,
   isRevenueEligibleOrder,
@@ -261,3 +263,38 @@ test('buildDefaultVariants preserves total stock exactly', () => {
   const sum = variants.reduce((acc, v) => acc + v.physicalStock, 0);
   assert.equal(sum, 10);
 });
+
+test('isLegacyTestProduct and isCustomerVisibleProduct block test, draft, and hidden items', () => {
+  assert.equal(isLegacyTestProduct({ id: 't1', name: 'Kaise chal raha haj', description: '' }), true);
+  assert.equal(isLegacyTestProduct({ id: 't2', name: 'Loose fit tshirt', description: '' }), true);
+  assert.equal(isLegacyTestProduct({ id: 't3', name: 'Blush Rose Saree', description: '' }), false);
+
+  assert.equal(isCustomerVisibleProduct({ id: 'v1', name: 'Blush Rose Saree', description: '', active: true, status: 'published' }), true);
+  assert.equal(isCustomerVisibleProduct({ id: 'v2', name: 'Blush Rose Saree', description: '', active: true, status: 'draft' }), false);
+  assert.equal(isCustomerVisibleProduct({ id: 'v3', name: 'Blush Rose Saree', description: '', active: true, status: 'hidden' }), false);
+  assert.equal(isCustomerVisibleProduct({ id: 'v4', name: 'Kaise chal raha haj', description: '', active: true, status: 'published' }), false);
+});
+
+test('search ignores selected category filter and searches entire catalog', () => {
+  const results = filterAndSortCatalog(sampleProducts, {
+    category: 'Kurtis',
+    searchQuery: 'organza saree',
+    sortBy: 'popular',
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].id, 'p2');
+});
+
+test('stripPrivateProductFields removes supplierLink and supports out_for_delivery transition', () => {
+  const cleaned = stripPrivateProductFields({
+    id: 'p1',
+    name: 'Test',
+    sku: 'F612-1',
+    supplierLink: 'https://secret.example.com/item',
+    costPrice: 500,
+  }) as unknown as Record<string, unknown>;
+  assert.equal('supplierLink' in cleaned, false);
+  assert.equal(canTransitionOrderStatus('shipped', 'out_for_delivery'), true);
+  assert.equal(canTransitionOrderStatus('out_for_delivery', 'delivered'), true);
+});
+

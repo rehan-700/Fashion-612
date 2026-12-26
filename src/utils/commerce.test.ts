@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildOrderTrackingKey,
   buildWhatsAppOrderUrl,
   calculateCartTotals,
   calculateCouponDiscount,
@@ -15,17 +16,20 @@ import {
   isValidIndianPhone,
   isValidIndianPincode,
   isValidTrackingCode,
+  mapAuthErrorMessage,
   normalizeCategoryName,
   normalizeInstagramUrl,
   normalizePhoneDigits,
   normalizeSafeExternalUrl,
   parseManualSizes,
+  parseSizeChartRows,
   resolveCategoryNames,
   resolveLivePartnerContact,
   sanitizeSpreadsheetCell,
   slugifyCategoryId,
 } from './commerce';
-import { CartItem, Coupon } from '../types';
+import { buildCategoryPath, buildProductPath, matchProductBySlug, parseRoute } from './router';
+import { CartItem, Coupon, Product } from '../types';
 
 const sampleCart: CartItem[] = [
   {
@@ -309,3 +313,43 @@ test('category helpers normalize, slugify, and deduplicate dynamic categories', 
     ['Kurtis', 'Sarees', 'Dupattas', 'Gowns']
   );
 });
+
+test('router parses shareable paths and matches products by slug', () => {
+  assert.deepEqual(parseRoute('/'), { view: 'home' });
+  assert.deepEqual(parseRoute('/category/sarees'), { view: 'category', categorySlug: 'sarees' });
+  assert.deepEqual(parseRoute('/product/blush-rose-saree'), { view: 'product', productSlug: 'blush-rose-saree' });
+  assert.deepEqual(parseRoute('/cart'), { view: 'cart' });
+  assert.deepEqual(parseRoute('/checkout'), { view: 'checkout' });
+  assert.deepEqual(parseRoute('/login'), { view: 'login' });
+  assert.deepEqual(parseRoute('/signup'), { view: 'signup' });
+  assert.deepEqual(parseRoute('/my-orders'), { view: 'my-orders' });
+  assert.deepEqual(parseRoute('/wishlist'), { view: 'wishlist' });
+  assert.deepEqual(parseRoute('/shipping-policy'), { view: 'legal', legalPage: 'shipping' });
+  assert.equal(buildCategoryPath('Co-ord Sets'), '/category/co-ord-sets');
+  assert.equal(buildProductPath({ id: 'p1', name: 'Blush Rose Saree' }), '/product/blush-rose-saree');
+
+  const sampleProds = [
+    { id: 'abc', name: 'Blush Rose Saree', productCode: 'F612-000002' },
+  ] as Product[];
+  assert.equal(matchProductBySlug(sampleProds, 'blush-rose-saree')?.id, 'abc');
+  assert.equal(matchProductBySlug(sampleProds, 'f612-000002')?.id, 'abc');
+});
+
+test('buildOrderTrackingKey, parseSizeChartRows, and mapAuthErrorMessage work reliably', () => {
+  assert.equal(buildOrderTrackingKey('f612-2026-abc123', '+91 98765 43210'), 'F612-2026-ABC123_9876543210');
+  assert.equal(buildOrderTrackingKey('f612-2026-abc123', '123'), '');
+
+  const pipeChart = parseSizeChartRows('Size | Bust | Length\nS | 36 | 44\nM | 38 | 44');
+  assert.ok(pipeChart);
+  assert.deepEqual(pipeChart.headers, ['Size', 'Bust', 'Length']);
+  assert.equal(pipeChart.rows.length, 2);
+  assert.deepEqual(pipeChart.rows[1], ['M', '38', '44']);
+  const commaChart = parseSizeChartRows('Size,Bust,Length\nM,38,44');
+  assert.ok(commaChart);
+  assert.deepEqual(commaChart.rows[0], ['M', '38', '44']);
+  assert.equal(parseSizeChartRows(''), null);
+
+  assert.match(mapAuthErrorMessage({ code: 'auth/invalid-credential' }), /did not match/i);
+  assert.match(mapAuthErrorMessage({ code: 'auth/email-already-in-use' }), /already exists/i);
+});
+
