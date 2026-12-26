@@ -9,11 +9,14 @@ import {
   calculatePartnerSplit,
   computeProductDeliveryInfo,
   emailToInviteId,
+  evaluateCouponForItems,
   formatIndianPhoneDisplay,
   formatINR,
   formatWhatsAppDigits,
   generateOrderNumber,
   generateTrackingCode,
+  isCouponExpired,
+  isCouponLimitReached,
   isPlaceholderPhone,
   isSafeImageUrl,
   isValidIndianPhone,
@@ -434,6 +437,72 @@ test('computeProductDeliveryInfo supports automatic rolling days and manual dail
   assert.match(manualExpired.headline, /updating soon/i);
 
   assert.equal(computeProductDeliveryInfo({}, fixedNow), null);
+});
+
+test('isCouponExpired, isCouponLimitReached, and evaluateCouponForItems enforce expiry, maxUses, and productIds', () => {
+  const now = new Date('2026-12-26T10:00:00+05:30');
+  const items = [
+    { productId: 'kurti-1', price: 1000, quantity: 1 },
+    { productId: 'saree-2', price: 2000, quantity: 1 },
+  ];
+
+  const expiredCp: Coupon = {
+    code: 'OLD20',
+    type: 'percent',
+    value: 20,
+    minOrder: 0,
+    active: true,
+    expiresAt: '2026-12-25',
+  };
+  assert.equal(isCouponExpired(expiredCp, now), true);
+  assert.equal(evaluateCouponForItems(items, expiredCp, now).valid, false);
+  assert.equal(calculateCouponDiscount(3000, expiredCp, now), 0);
+
+  const validTodayCp: Coupon = {
+    ...expiredCp,
+    code: 'TODAY20',
+    expiresAt: '2026-12-26',
+  };
+  assert.equal(isCouponExpired(validTodayCp, now), false);
+  assert.equal(evaluateCouponForItems(items, validTodayCp, now).discount, 600);
+
+  const maxedCp: Coupon = {
+    code: 'FIRST10',
+    type: 'flat',
+    value: 200,
+    minOrder: 500,
+    active: true,
+    maxUses: 10,
+    usedCount: 10,
+  };
+  assert.equal(isCouponLimitReached(maxedCp), true);
+  assert.equal(evaluateCouponForItems(items, maxedCp, now).valid, false);
+
+  const oneLeftCp: Coupon = { ...maxedCp, usedCount: 9 };
+  assert.equal(isCouponLimitReached(oneLeftCp), false);
+  assert.equal(evaluateCouponForItems(items, oneLeftCp, now).discount, 200);
+
+  const productOnlyCp: Coupon = {
+    code: 'KURTI15',
+    type: 'percent',
+    value: 15,
+    minOrder: 800,
+    active: true,
+    productIds: ['kurti-1'],
+  };
+  const evalMatch = evaluateCouponForItems(items, productOnlyCp, now);
+  assert.equal(evalMatch.valid, true);
+  assert.equal(evalMatch.eligibleSubtotal, 1000);
+  // 15% applies ONLY to kurti-1 (₹1,000), NOT saree-2 (₹2,000)
+  assert.equal(evalMatch.discount, 150);
+
+  const evalMissing = evaluateCouponForItems(
+    [{ productId: 'saree-2', price: 2000, quantity: 1 }],
+    productOnlyCp,
+    now
+  );
+  assert.equal(evalMissing.valid, false);
+  assert.match(evalMissing.reason || '', /specific/i);
 });
 
 

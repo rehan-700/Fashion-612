@@ -77,6 +77,8 @@ import {
   formatWhatsAppDigits,
   generateTrackingCode,
   getTodayISTIso,
+  isCouponExpired,
+  isCouponLimitReached,
   isValidIsoDate,
   MAX_PRODUCT_SIZES,
   normalizeCategoryName,
@@ -98,9 +100,8 @@ import {
 } from '../utils/inventory';
 import { getRazorpayGatewayStatus } from '../utils/payment';
 import {
+  compressGalleryImages,
   compressProductImage,
-  compressProductImages,
-  MAX_PRODUCT_PHOTOS,
 } from '../utils/imageUpload';
 import {
   exportCustomersToExcel,
@@ -129,6 +130,7 @@ import {
   fetchPartnerInvites,
   fetchPartnerSettings,
   fetchProductCostsAdmin,
+  fetchProductGallery,
   fetchPublicCategories,
   formatOrderDate,
   removeAdminMember,
@@ -137,6 +139,7 @@ import {
   saveOrderFinancialAdmin,
   savePartnerSettings,
   saveProductAdmin,
+  saveProductGalleryAdmin,
   saveSiteTexts,
   saveStorePublicConfig,
   seedStarterCatalogAdmin,
@@ -295,7 +298,9 @@ export function AdminView({
   const [prodVariants, setProdVariants] = useState<ProductVariant[]>([]);
   const [prodManualOOS, setProdManualOOS] = useState(false);
   const [prodArchived, setProdArchived] = useState(false);
-  const [prodImages, setProdImages] = useState<string[]>([]);
+  const [prodGallery, setProdGallery] = useState<Array<{ id?: string; color: string; imageUrl: string }>>([]);
+  const [activeGalleryColor, setActiveGalleryColor] = useState<string>('');
+  const [loadingGallery, setLoadingGallery] = useState(false);
   const [uploadingImgs, setUploadingImgs] = useState(false);
   const [prodImgError, setProdImgError] = useState('');
   const [prodOwnerId, setProdOwnerId] = useState<'partner1' | 'partner2'>('partner1');
@@ -313,6 +318,13 @@ export function AdminView({
   const [cpType, setCpType] = useState<'percent' | 'flat'>('percent');
   const [cpValue, setCpValue] = useState('10');
   const [cpMin, setCpMin] = useState('799');
+  const [cpExpiresAt, setCpExpiresAt] = useState('');
+  const [cpMaxUses, setCpMaxUses] = useState('');
+  const [cpUsedCount, setCpUsedCount] = useState(0);
+  const [cpProductIds, setCpProductIds] = useState<string[]>([]);
+  const [cpProductSearch, setCpProductSearch] = useState('');
+  const [cpActive, setCpActive] = useState(true);
+  const [editingCouponCode, setEditingCouponCode] = useState<string | null>(null);
 
   // Store & partner settings form
   const [cfgWa, setCfgWa] = useState(storeConfig.whatsappNumber);
@@ -698,7 +710,9 @@ export function AdminView({
     setProdVariants(buildDefaultVariants(['S', 'M', 'L', 'XL'], ['Standard'], 10));
     setProdManualOOS(false);
     setProdArchived(false);
-    setProdImages([]);
+    setProdGallery([]);
+    setActiveGalleryColor('');
+    setLoadingGallery(false);
     setProdImgError('');
     setProdSaveError('');
     setInlineCatError('');
@@ -781,7 +795,17 @@ export function AdminView({
     setProdVariants(getResolvedVariants(p));
     setProdManualOOS(Boolean(p.manualOutOfStock));
     setProdArchived(Boolean(p.archived));
-    setProdImages(existingGallery.slice(0, MAX_PRODUCT_PHOTOS));
+    const initColor = colorsList[0] === 'Standard' ? '' : (colorsList[0] || '');
+    setActiveGalleryColor(initColor);
+    setProdGallery(existingGallery.map((url) => ({ color: initColor, imageUrl: url })));
+    setLoadingGallery(true);
+    fetchProductGallery(p.id)
+      .then((docs) => {
+        if (docs.length > 0) {
+          setProdGallery(docs.map((d) => ({ id: d.id, color: d.color, imageUrl: d.imageUrl })));
+        }
+      })
+      .finally(() => setLoadingGallery(false));
     setProdImgError('');
     setProdSaveError('');
     setInlineCatError('');
@@ -814,9 +838,13 @@ export function AdminView({
     setUploadingImgs(true);
     setProdImgError('');
     try {
-      const { dataUrls, errors } = await compressProductImages(files, prodImages.length, prodImages);
+      const { dataUrls, errors } = await compressGalleryImages(files);
       if (dataUrls.length > 0) {
-        setProdImages((prev) => [...prev, ...dataUrls].slice(0, MAX_PRODUCT_PHOTOS));
+        const tagColor = activeGalleryColor.trim();
+        setProdGallery((prev) => [
+          ...prev,
+          ...dataUrls.map((url) => ({ color: tagColor, imageUrl: url })),
+        ]);
       }
       if (errors.length > 0) {
         setProdImgError(errors[0]);
@@ -827,7 +855,7 @@ export function AdminView({
   };
 
   const handleSetCoverImage = (idx: number) => {
-    setProdImages((prev) => {
+    setProdGallery((prev) => {
       if (idx <= 0 || idx >= prev.length) return prev;
       const chosen = prev[idx];
       return [chosen, ...prev.filter((_, i) => i !== idx)];
@@ -835,7 +863,13 @@ export function AdminView({
   };
 
   const handleRemoveImage = (idx: number) => {
-    setProdImages((prev) => prev.filter((_, i) => i !== idx));
+    setProdGallery((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleChangeImageColor = (idx: number, nextColor: string) => {
+    setProdGallery((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, color: nextColor } : item))
+    );
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -879,8 +913,8 @@ export function AdminView({
       setProdSaveError('Stock Qty must be between 0 and 1,00,000.');
       return;
     }
-    if (prodImages.length < 1) {
-      setProdImgError('Please upload at least 1 photo from your Gallery or Files (up to 7 photos).');
+    if (prodGallery.length < 1) {
+      setProdImgError('Please upload at least 1 photo from your Gallery or Files.');
       setProdSaveError('Please upload at least 1 product photo before saving.');
       return;
     }
@@ -950,8 +984,8 @@ export function AdminView({
           variants: finalVariants,
           manualOutOfStock: prodManualOOS,
           archived: prodArchived,
-          imageUrl: prodImages[0],
-          imageUrls: prodImages.slice(0, MAX_PRODUCT_PHOTOS),
+          imageUrl: prodGallery[0].imageUrl,
+          imageUrls: [prodGallery[0].imageUrl],
           uploadedByAdminId: prodOwnerId,
           uploadedByName: ownerInfo.name,
           uploadedByPhone: ownerInfo.phone,
@@ -972,13 +1006,22 @@ export function AdminView({
         editingProdIsNew,
         user.uid
       );
+      await saveProductGalleryAdmin(
+        id,
+        prodGallery.map((g, idx) => ({
+          id: g.id,
+          color: g.color,
+          imageUrl: g.imageUrl,
+          sortOrder: idx,
+        }))
+      );
       setShowProdForm(false);
       await loadAll();
       onCatalogChanged();
       showNotice(
         editingProdIsNew
-          ? `Product saved as ${prodStatus.toUpperCase()} (${res?.productCode || 'assigned'}).`
-          : `Product updated (${prodStatus.toUpperCase()}).`
+          ? `Product saved as ${prodStatus.toUpperCase()} (${res?.productCode || 'assigned'}) with ${prodGallery.length} photo(s).`
+          : `Product updated (${prodStatus.toUpperCase()}) with ${prodGallery.length} photo(s).`
       );
     } catch (err) {
       setProdSaveError(formatFriendlyError(err, 'Could not save product. Please check your inputs and try again.'));
@@ -1176,6 +1219,33 @@ export function AdminView({
     }
   };
 
+  const resetCouponForm = () => {
+    setCpCode('');
+    setCpType('percent');
+    setCpValue('10');
+    setCpMin('799');
+    setCpExpiresAt('');
+    setCpMaxUses('');
+    setCpUsedCount(0);
+    setCpProductIds([]);
+    setCpProductSearch('');
+    setCpActive(true);
+    setEditingCouponCode(null);
+  };
+
+  const handleEditCoupon = (cp: Coupon) => {
+    setEditingCouponCode(cp.code);
+    setCpCode(cp.code);
+    setCpType(cp.type);
+    setCpValue(String(cp.value));
+    setCpMin(String(cp.minOrder));
+    setCpExpiresAt(cp.expiresAt || '');
+    setCpMaxUses(cp.maxUses && cp.maxUses > 0 ? String(cp.maxUses) : '');
+    setCpUsedCount(Math.max(0, Number(cp.usedCount) || 0));
+    setCpProductIds(Array.isArray(cp.productIds) ? cp.productIds : []);
+    setCpActive(cp.active !== false);
+  };
+
   const handleSaveCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cpCode.trim()) return;
@@ -1184,11 +1254,15 @@ export function AdminView({
       type: cpType,
       value: Number(cpValue) || 10,
       minOrder: Number(cpMin) || 0,
-      active: true,
+      active: cpActive,
+      productIds: cpProductIds,
+      expiresAt: cpExpiresAt.trim(),
+      maxUses: Number(cpMaxUses) > 0 ? Math.round(Number(cpMaxUses)) : 0,
+      usedCount: cpUsedCount,
     });
-    setCpCode('');
+    resetCouponForm();
     await loadAll();
-    showNotice('Coupon saved.');
+    showNotice(editingCouponCode ? 'Coupon updated.' : 'Coupon saved.');
   };
 
   const handleSeedStarter = async () => {
@@ -1860,6 +1934,8 @@ export function AdminView({
                 {showBulkUpload && (
                   <BulkUploadPanel
                     categories={availableCategories}
+                    storeConfig={storeConfig}
+                    onStoreConfigChanged={onStoreConfigChanged}
                     partner1Info={getPartnerInfo('partner1')}
                     partner2Info={getPartnerInfo('partner2')}
                     actorUid={user.uid}
@@ -2562,103 +2638,179 @@ export function AdminView({
                       </div>
                     </div>
 
-                    {/* Gallery / File Photo Uploader (1 required, up to 7 max — NO URL input) */}
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <label className="block text-xs font-semibold text-[#111111]">
-                            Product Photos from Gallery / Files * ({prodImages.length}/{MAX_PRODUCT_PHOTOS})
-                          </label>
-                          <p className="text-[11px] text-[#5C564E]">
-                            Minimum 1 photo required, up to 7 photos optional. Original crisp HD quality preserved (up to 1400px).
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={uploadingImgs || prodImages.length >= MAX_PRODUCT_PHOTOS}
-                          onClick={() => fileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          <ImagePlus className="w-4 h-4" />
-                          <span>
-                            {uploadingImgs
-                              ? 'Optimizing...'
-                              : prodImages.length >= MAX_PRODUCT_PHOTOS
-                              ? 'Max 7 Photos'
-                              : 'Upload from Gallery / Files'}
-                          </span>
-                        </button>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/jpeg,image/jpg,image/png,image/webp"
-                          multiple
-                          onChange={handleGalleryFileChange}
-                          className="hidden"
-                        />
-                      </div>
+                    {/* Unlimited Per-Colour Gallery Uploader */}
+                    {(() => {
+                      const colorOptions = Array.from(
+                        new Set(
+                          prodColorsText
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                            .concat(prodColor.trim() ? [prodColor.trim()] : [])
+                        )
+                      );
+                      const tabColors: Array<{ key: string; label: string }> = [
+                        ...colorOptions.map((c) => ({ key: c, label: c })),
+                        { key: '', label: colorOptions.length > 0 ? 'General / All' : 'All Photos' },
+                      ];
+                      const activeKeyLower = activeGalleryColor.trim().toLowerCase();
+                      const visibleWithIdx = prodGallery
+                        .map((item, globalIdx) => ({ ...item, globalIdx }))
+                        .filter((item) => {
+                          if (!activeKeyLower) return colorOptions.length === 0 || !item.color.trim();
+                          return item.color.trim().toLowerCase() === activeKeyLower;
+                        });
+                      const currentTabLabel =
+                        tabColors.find((t) => t.key.toLowerCase() === activeKeyLower)?.label || 'All Photos';
 
-                      {prodImgError && (
-                        <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 break-words overflow-hidden">
-                          {prodImgError}
-                        </p>
-                      )}
-
-                      {prodImages.length === 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="w-full py-8 border-2 border-dashed border-[#DCD6CC] bg-[#FAF9F6] text-center hover:border-[#C9A24B] transition-colors cursor-pointer"
-                        >
-                          <ImagePlus className="w-7 h-7 text-[#A68232] mx-auto mb-2" />
-                          <span className="block text-xs font-semibold text-[#111111]">
-                            Tap to select 1–7 photos from your Gallery or Files
-                          </span>
-                          <span className="block text-[11px] text-[#5C564E] mt-0.5">
-                            JPG, PNG, or WebP supported
-                          </span>
-                        </button>
-                      ) : (
-                        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 gap-2.5">
-                          {prodImages.map((src, idx) => (
-                            <div
-                              key={`upload-thumb-${idx}`}
-                              className={`relative border-2 bg-[#F3F1EC] aspect-[3/4] overflow-hidden ${
-                                idx === 0 ? 'border-[#C9A24B]' : 'border-[#E6E2DA]'
-                              }`}
-                            >
-                              <img
-                                src={src}
-                                alt={`Product photo ${idx + 1}`}
-                                className="w-full h-full object-cover object-top"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveImage(idx)}
-                                aria-label={`Remove photo ${idx + 1}`}
-                                className="absolute top-1 right-1 w-6 h-6 bg-black/80 text-white flex items-center justify-center hover:bg-[#9E2A2B] cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                              {idx === 0 ? (
-                                <span className="absolute bottom-0 inset-x-0 bg-[#C9A24B] text-black text-[10px] font-bold text-center py-0.5">
-                                  Cover
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetCoverImage(idx)}
-                                  className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[10px] py-0.5 flex items-center justify-center gap-0.5 hover:bg-[#C9A24B] hover:text-black cursor-pointer"
-                                >
-                                  <Star className="w-2.5 h-2.5" />
-                                  <span>Cover</span>
-                                </button>
-                              )}
+                      return (
+                        <div className="space-y-3 border border-[#E6E2DA] bg-[#FAF9F6] p-3.5 sm:p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <label className="block text-xs font-semibold text-[#111111]">
+                                Product Photos by Colour * ({prodGallery.length} uploaded · No limit)
+                              </label>
+                              <p className="text-[11px] text-[#5C564E]">
+                                Add your colours above, pick a colour tab below, and upload as many HD photos as you want for that exact colour. Shoppers will only see the selected colour&apos;s photos.
+                              </p>
                             </div>
-                          ))}
+                            <button
+                              type="button"
+                              disabled={uploadingImgs}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <ImagePlus className="w-4 h-4" />
+                              <span>
+                                {uploadingImgs
+                                  ? 'Optimizing HD...'
+                                  : `Upload Photos (${currentTabLabel})`}
+                              </span>
+                            </button>
+                            <input
+                              ref={fileInputRef}
+                              type="file"
+                              accept="image/jpeg,image/jpg,image/png,image/webp"
+                              multiple
+                              onChange={handleGalleryFileChange}
+                              className="hidden"
+                            />
+                          </div>
+
+                          {/* Colour Tabs */}
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {tabColors.map((t) => {
+                              const isTabActive = t.key.toLowerCase() === activeKeyLower;
+                              const count = prodGallery.filter((g) => {
+                                if (!t.key) return colorOptions.length === 0 || !g.color.trim();
+                                return g.color.trim().toLowerCase() === t.key.toLowerCase();
+                              }).length;
+                              return (
+                                <button
+                                  key={`gal-tab-${t.key || '__general'}`}
+                                  type="button"
+                                  onClick={() => setActiveGalleryColor(t.key)}
+                                  className={`px-3 py-1.5 text-[11px] font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                                    isTabActive
+                                      ? 'bg-black text-[#DFBE6F] border-black'
+                                      : 'bg-white text-[#111111] border-[#DCD6CC] hover:border-[#111111]'
+                                  }`}
+                                >
+                                  <span>{t.label}</span>
+                                  <span
+                                    className={`text-[10px] tabular-nums ${
+                                      isTabActive ? 'text-[#DFBE6F]/80' : 'text-[#5C564E]'
+                                    }`}
+                                  >
+                                    ({count})
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {prodImgError && (
+                            <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2 break-words overflow-hidden">
+                              {prodImgError}
+                            </p>
+                          )}
+
+                          {loadingGallery ? (
+                            <p className="text-xs text-[#5C564E] py-4 text-center">Loading saved colour photos...</p>
+                          ) : visibleWithIdx.length === 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="w-full py-7 border-2 border-dashed border-[#DCD6CC] bg-white text-center hover:border-[#C9A24B] transition-colors cursor-pointer"
+                            >
+                              <ImagePlus className="w-6 h-6 text-[#A68232] mx-auto mb-1.5" />
+                              <span className="block text-xs font-semibold text-[#111111]">
+                                Tap to add HD photos for &ldquo;{currentTabLabel}&rdquo;
+                              </span>
+                              <span className="block text-[11px] text-[#5C564E] mt-0.5">
+                                Unlimited photos · JPG, PNG, or WebP supported
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+                              {visibleWithIdx.map(({ imageUrl, color, globalIdx }) => (
+                                <div
+                                  key={`upload-thumb-${globalIdx}`}
+                                  className={`flex flex-col border-2 bg-white overflow-hidden ${
+                                    globalIdx === 0 ? 'border-[#C9A24B]' : 'border-[#E6E2DA]'
+                                  }`}
+                                >
+                                  <div className="relative aspect-[3/4] bg-[#F3F1EC]">
+                                    <img
+                                      src={imageUrl}
+                                      alt={`Product photo ${globalIdx + 1}`}
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveImage(globalIdx)}
+                                      aria-label={`Remove photo ${globalIdx + 1}`}
+                                      className="absolute top-1 right-1 w-6 h-6 bg-black/80 text-white flex items-center justify-center hover:bg-[#9E2A2B] cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                    {globalIdx === 0 ? (
+                                      <span className="absolute bottom-0 inset-x-0 bg-[#C9A24B] text-black text-[10px] font-bold text-center py-0.5">
+                                        Cover
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSetCoverImage(globalIdx)}
+                                        className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[10px] py-0.5 flex items-center justify-center gap-0.5 hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                                      >
+                                        <Star className="w-2.5 h-2.5" />
+                                        <span>Cover</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                  {colorOptions.length > 0 && (
+                                    <select
+                                      value={color}
+                                      onChange={(e) => handleChangeImageColor(globalIdx, e.target.value)}
+                                      aria-label={`Colour tag for photo ${globalIdx + 1}`}
+                                      className="w-full px-1.5 py-1 text-[10px] bg-white border-t border-[#E6E2DA] text-[#111111] focus:outline-none"
+                                    >
+                                      <option value="">General / All</option>
+                                      {colorOptions.map((c) => (
+                                        <option key={`opt-${globalIdx}-${c}`} value={c}>
+                                          {c}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
 
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4335,96 +4487,265 @@ export function AdminView({
 
             {/* COUPONS */}
             {tab === 'coupons' && (
-              <div className="space-y-6 max-w-3xl">
+              <div className="space-y-6 max-w-4xl">
                 <div className="pb-5 border-b border-[#E6E2DA]">
                   <h1 className="font-display text-3xl font-semibold text-[#111111]">
                     Promotional Coupons
                   </h1>
+                  <p className="text-xs text-[#5C564E] mt-1">
+                    Create store-wide codes or coupons for specific products, set an expiry date, and limit how many people can use each code.
+                  </p>
                 </div>
 
                 <form
                   onSubmit={handleSaveCoupon}
-                  className="bg-white border border-[#E6E2DA] p-5 grid grid-cols-2 sm:grid-cols-5 gap-3 items-end text-xs"
+                  className="bg-white border border-[#E6E2DA] p-5 space-y-4 text-xs"
                 >
-                  <div>
-                    <label className="block font-medium mb-1">Code</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-medium mb-1">Coupon Code *</label>
+                      <input
+                        required
+                        disabled={Boolean(editingCouponCode)}
+                        value={cpCode}
+                        onChange={(e) => setCpCode(e.target.value.toUpperCase())}
+                        placeholder="EID15"
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 uppercase font-mono disabled:bg-[#F3F1EC]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Discount Type</label>
+                      <select
+                        value={cpType}
+                        onChange={(e) => setCpType(e.target.value as 'percent' | 'flat')}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2"
+                      >
+                        <option value="percent">% Off</option>
+                        <option value="flat">Flat ₹ Off</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Value *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={cpValue}
+                        onChange={(e) => setCpValue(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Min Order (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={cpMin}
+                        onChange={(e) => setCpMin(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Expiry Date (optional)</label>
+                      <input
+                        type="date"
+                        value={cpExpiresAt}
+                        onChange={(e) => setCpExpiresAt(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">Max Uses (blank = unlimited)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="e.g. 50"
+                        value={cpMaxUses}
+                        onChange={(e) => setCpMaxUses(e.target.value)}
+                        className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Specific Product Restriction */}
+                  <div className="border border-[#E6E2DA] bg-[#FAF9F6] p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-[#111111]">
+                          Applicable Products ({cpProductIds.length === 0 ? 'All Products' : `${cpProductIds.length} Selected`})
+                        </span>
+                        <p className="text-[11px] text-[#5C564E]">
+                          Leave none selected for a store-wide coupon, or tick specific clothes below.
+                        </p>
+                      </div>
+                      {cpProductIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCpProductIds([])}
+                          className="text-[11px] text-[#9E2A2B] hover:underline cursor-pointer"
+                        >
+                          Clear selection (All)
+                        </button>
+                      )}
+                    </div>
                     <input
-                      required
-                      value={cpCode}
-                      onChange={(e) => setCpCode(e.target.value.toUpperCase())}
-                      placeholder="EID15"
-                      className="w-full border border-[#E6E2DA] px-2.5 py-2 uppercase font-mono"
+                      type="search"
+                      value={cpProductSearch}
+                      onChange={(e) => setCpProductSearch(e.target.value)}
+                      placeholder="Search products by name or code..."
+                      className="w-full bg-white border border-[#E6E2DA] px-2.5 py-1.5 text-xs"
                     />
+                    <div className="max-h-44 overflow-y-auto divide-y divide-[#E6E2DA] bg-white border border-[#E6E2DA]">
+                      {products
+                        .filter((p) => {
+                          const q = cpProductSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            p.name.toLowerCase().includes(q) ||
+                            (p.productCode || '').toLowerCase().includes(q) ||
+                            p.sku.toLowerCase().includes(q) ||
+                            p.category.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((p) => {
+                          const checked = cpProductIds.includes(p.id);
+                          return (
+                            <label
+                              key={`cp-prod-${p.id}`}
+                              className="flex items-center gap-2.5 px-3 py-2 cursor-pointer hover:bg-[#FAF9F6]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setCpProductIds((prev) => Array.from(new Set([...prev, p.id])));
+                                  } else {
+                                    setCpProductIds((prev) => prev.filter((id) => id !== p.id));
+                                  }
+                                }}
+                                className="accent-black"
+                              />
+                              <img
+                                src={p.imageUrl}
+                                alt=""
+                                className="w-7 h-9 object-cover object-top bg-[#F3F1EC] shrink-0"
+                              />
+                              <span className="flex-1 min-w-0 truncate text-[#111111] font-medium">
+                                {p.name}
+                              </span>
+                              <span className="text-[11px] text-[#5C564E] tabular-nums shrink-0">
+                                {formatINR(p.price)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-medium mb-1">Type</label>
-                    <select
-                      value={cpType}
-                      onChange={(e) => setCpType(e.target.value as 'percent' | 'flat')}
-                      className="w-full border border-[#E6E2DA] px-2.5 py-2"
-                    >
-                      <option value="percent">% Off</option>
-                      <option value="flat">Flat ₹ Off</option>
-                    </select>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cpActive}
+                        onChange={(e) => setCpActive(e.target.checked)}
+                        className="accent-black"
+                      />
+                      <span className="font-medium text-[#111111]">Coupon is Active</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {editingCouponCode && (
+                        <button
+                          type="button"
+                          onClick={resetCouponForm}
+                          className="px-4 py-2 border border-[#DCD6CC] text-[#111111] font-medium hover:border-[#111111] cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        className="px-5 py-2 bg-black text-white font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                      >
+                        {editingCouponCode ? `Update ${editingCouponCode}` : 'Save Code'}
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-medium mb-1">Value</label>
-                    <input
-                      type="number"
-                      min={1}
-                      required
-                      value={cpValue}
-                      onChange={(e) => setCpValue(e.target.value)}
-                      className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Min Order (₹)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      required
-                      value={cpMin}
-                      onChange={(e) => setCpMin(e.target.value)}
-                      className="w-full border border-[#E6E2DA] px-2.5 py-2 tabular-nums"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="col-span-2 sm:col-span-1 py-2 bg-black text-white font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
-                  >
-                    Save Code
-                  </button>
                 </form>
 
                 <div className="bg-white border border-[#E6E2DA] divide-y divide-[#E6E2DA]">
                   {coupons.length === 0 ? (
                     <p className="p-6 text-sm text-[#5C564E]">No database coupons saved yet.</p>
                   ) : (
-                    coupons.map((cp) => (
-                      <div key={cp.code} className="p-4 flex items-center justify-between text-xs tabular-nums">
-                        <div>
-                          <span className="font-mono font-semibold text-sm text-[#111111]">
-                            {cp.code}
-                          </span>
-                          <span className="text-[#5C564E] ml-2">
-                            {cp.type === 'percent' ? `${cp.value}% off` : `${formatINR(cp.value)} off`} · Min {formatINR(cp.minOrder)}
-                          </span>
+                    coupons.map((cp) => {
+                      const expired = isCouponExpired(cp);
+                      const maxed = isCouponLimitReached(cp);
+                      const used = Math.max(0, Number(cp.usedCount) || 0);
+                      const max = Math.max(0, Number(cp.maxUses) || 0);
+                      const prodCount = Array.isArray(cp.productIds) ? cp.productIds.length : 0;
+                      const statusLabel = !cp.active
+                        ? 'Paused'
+                        : expired
+                        ? 'Expired'
+                        : maxed
+                        ? 'Limit Reached'
+                        : 'Active';
+                      const statusClass =
+                        statusLabel === 'Active'
+                          ? 'bg-[#EEF7F2] text-[#2D6A4F]'
+                          : 'bg-[#FDF0F0] text-[#9E2A2B]';
+                      return (
+                        <div key={cp.code} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs tabular-nums">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-sm text-[#111111]">
+                                {cp.code}
+                              </span>
+                              <span className={`px-2 py-0.5 text-[10px] font-semibold ${statusClass}`}>
+                                {statusLabel}
+                              </span>
+                              <span className="text-[#5C564E]">
+                                {cp.type === 'percent' ? `${cp.value}% off` : `${formatINR(cp.value)} off`} · Min {formatINR(cp.minOrder)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#5C564E]">
+                              <span>
+                                Applies to: <strong className="text-[#111111]">{prodCount > 0 ? `${prodCount} specific product${prodCount === 1 ? '' : 's'}` : 'All products'}</strong>
+                              </span>
+                              <span>
+                                Used: <strong className="text-[#111111]">{max > 0 ? `${used} / ${max}` : `${used} (Unlimited)`}</strong>
+                              </span>
+                              <span>
+                                Expiry: <strong className="text-[#111111]">{cp.expiresAt || 'No expiry'}</strong>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditCoupon(cp)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E6E2DA] text-[#111111] hover:border-[#111111] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteCouponAdmin(cp.code);
+                                await loadAll();
+                                showNotice('Coupon removed.');
+                              }}
+                              className="p-1.5 text-[#5C564E] hover:text-[#9E2A2B] cursor-pointer"
+                              aria-label={`Delete coupon ${cp.code}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteCouponAdmin(cp.code);
-                            await loadAll();
-                            showNotice('Coupon removed.');
-                          }}
-                          className="p-1.5 text-[#5C564E] hover:text-[#9E2A2B] cursor-pointer"
-                          aria-label={`Delete coupon ${cp.code}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

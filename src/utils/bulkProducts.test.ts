@@ -4,6 +4,8 @@ import * as XLSX from 'xlsx';
 import {
   BULK_TEMPLATE_COLUMNS,
   buildBulkTemplateWorkbook,
+  detectPhotoColorFromFileName,
+  findNewCategories,
   matchBulkPhotosToRows,
   parseBulkSpreadsheet,
   validateBulkRow,
@@ -101,4 +103,36 @@ test('matchBulkPhotosToRows matches by explicit filename, SKU prefix, and name s
   assert.deepEqual(res.matches.r2, [2]);
   assert.deepEqual(res.matches.r3, [3]);
   assert.deepEqual(res.unmatchedIndices, [4]);
+});
+
+test('parseBulkSpreadsheet keeps unlimited image URLs (no 7-photo limit)', () => {
+  const urls = Array.from({ length: 10 }, (_, i) => `https://example.com/p${i + 1}.jpg`);
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Product Name *', 'Category *', 'Selling Price (INR) *', 'MRP (INR)', 'Image URLs (comma separated)'],
+    ['Multi Photo Lehenga', 'Lehengas', '2999', '4999', urls.join(', ')],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsed = parseBulkSpreadsheet(buf);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].imageUrls.length, 10);
+});
+
+test('detectPhotoColorFromFileName matches longest colour name accurately', () => {
+  const colors = ['Pink', 'Rose Pink', 'Ivory', 'Standard'];
+  assert.equal(detectPhotoColorFromFileName('KR-01_rose_pink_2.jpg', colors), 'Rose Pink');
+  assert.equal(detectPhotoColorFromFileName('KR-01-pink-front.webp', colors), 'Pink');
+  assert.equal(detectPhotoColorFromFileName('KR-01_ivory_back.png', colors), 'Ivory');
+  assert.equal(detectPhotoColorFromFileName('KR-01_detail.jpg', colors), '');
+  assert.equal(detectPhotoColorFromFileName('KR-01_standard.jpg', ['Standard']), '');
+});
+
+test('findNewCategories returns deduplicated normalized names missing from known list', () => {
+  const found = findNewCategories(
+    ['Dupattas', 'dupattas', 'kurtis', 'Anarkali Sets', '  Kids Wear  ', 'x'],
+    ['Kurtis', 'Sarees', 'Menswear']
+  );
+  assert.deepEqual(found, ['Dupattas', 'Anarkali Sets', 'Kids Wear']);
 });

@@ -30,6 +30,7 @@ import {
 import {
   buildWhatsAppOrderUrl,
   calculateCartTotals,
+  evaluateCouponForItems,
   formatINR,
   generateOrderNumber,
   isValidIndianPhone,
@@ -203,26 +204,35 @@ export function CartDrawer({
       const found = await lookupCoupon(code);
       if (!found || !found.active) {
         setAppliedCoupon(null);
-        setCouponMsg({ kind: 'err', text: 'Invalid or expired coupon code.' });
-      } else if (totals.subtotal < found.minOrder) {
+        setCouponMsg({ kind: 'err', text: 'Invalid or inactive coupon code.' });
+        return;
+      }
+      const check = evaluateCouponForItems(activeItems, found);
+      if (!check.valid) {
         setAppliedCoupon(null);
         setCouponMsg({
           kind: 'err',
-          text: `Add ${formatINR(found.minOrder - totals.subtotal)} more to use ${found.code}.`,
+          text: check.reason || 'This coupon cannot be applied to your bag.',
         });
       } else {
         setAppliedCoupon(found);
+        const scopeLabel =
+          Array.isArray(found.productIds) && found.productIds.length > 0
+            ? ' on eligible item(s)'
+            : '';
         setCouponMsg({
           kind: 'ok',
           text: `${found.code} applied (${
             found.type === 'percent' ? `${found.value}% off` : `${formatINR(found.value)} off`
-          }).`,
+          }${scopeLabel}, saving ${formatINR(check.discount)}).`,
         });
       }
     } finally {
       setCheckingCoupon(false);
     }
   };
+
+  const couponEval = appliedCoupon ? evaluateCouponForItems(activeItems, appliedCoupon) : null;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -403,7 +413,13 @@ export function CartDrawer({
       setStep('confirmed');
     } catch (err) {
       setFormError(
-        err instanceof Error && (err.message.includes('stock') || err.message.includes('sold out') || err.message.includes('unavailable'))
+        err instanceof Error &&
+          (err.message.includes('stock') ||
+            err.message.includes('sold out') ||
+            err.message.includes('unavailable') ||
+            err.message.includes('Coupon') ||
+            err.message.includes('expired') ||
+            err.message.includes('usage limit'))
           ? err.message
           : 'Could not place your order. Please verify your details and try again.'
       );
@@ -589,7 +605,11 @@ export function CartDrawer({
                       {checkingCoupon ? '...' : 'Apply'}
                     </button>
                   </form>
-                  {couponMsg && (
+                  {appliedCoupon && couponEval && !couponEval.valid ? (
+                    <p className="text-xs -mt-2 text-[#9E2A2B]">
+                      {couponEval.reason}
+                    </p>
+                  ) : couponMsg ? (
                     <p
                       className={`text-xs -mt-2 ${
                         couponMsg.kind === 'ok' ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
@@ -597,7 +617,7 @@ export function CartDrawer({
                     >
                       {couponMsg.text}
                     </p>
-                  )}
+                  ) : null}
 
                   <dl className="space-y-1.5 text-sm tabular-nums">
                     <div className="flex justify-between text-[#5C564E]">

@@ -385,9 +385,10 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     ['Step 4', 'Additional Details shown in the expandable details table: Neck, Sleeve Length, Sleeve Styling, Pattern, Print Or Pattern Type, Net Quantity (N), Number of Pockets, Occasion, Hemline, Brand, Character, Generic Name, Country of Origin.'],
     ['Step 5 (Empty fields)', 'Any optional column you leave blank is cleanly hidden on the customer product page.'],
     ['Step 6 (Delivery)', 'Use Max Delivery Days (1–90) + Delivery Mode "auto" for rolling daily estimates, OR set Delivery Mode "manual" with Delivery Date (YYYY-MM-DD).'],
-    ['Step 7 (Adding Photos)', 'Three easy ways: (A) Paste public https:// image links into Image URLs (comma separated), OR (B) Leave URLs blank and Bulk Upload photos inside Admin — name files starting with the SKU or Image Match Key (e.g. TS-001_1.jpg, TS-001_2.jpg), OR (C) Add photos manually on each row in the preview table before clicking Import.'],
-    ['Step 8 (Privacy)', 'Columns starting with "Private" (Cost Price, Internal Notes, Sourcing, Supplier Code/Link) are saved strictly in Admin-Only records and NEVER shown to customers.'],
-    ['Step 9 (Safety)', 'Status defaults to "draft" so you can review everything before publishing. Every imported product automatically receives its own permanent Fashion 612 Product Code (F612-XXXXXX).'],
+    ['Step 7 (Adding Photos)', 'Three easy ways: (A) Paste public https:// image links into Image URLs (comma separated — no limit), OR (B) Leave URLs blank and Bulk Upload photos inside Admin — name files starting with SKU or Image Match Key, and optionally include the colour name (e.g. TS-001_red_1.jpg, TS-001_black_1.jpg) to auto-tag colour galleries, OR (C) Add photos manually on each row in the preview table before clicking Import.'],
+    ['Step 8 (New Categories)', 'If you type a brand-new Category name in Excel, it is automatically created in Admin → Categories without a photo. Upload its category image manually anytime in Admin → Categories.'],
+    ['Step 9 (Privacy)', 'Columns starting with "Private" (Cost Price, Internal Notes, Sourcing, Supplier Code/Link) are saved strictly in Admin-Only records and NEVER shown to customers.'],
+    ['Step 10 (Safety)', 'Status defaults to "draft" so you can review everything before publishing. Every imported product automatically receives its own permanent Fashion 612 Product Code (F612-XXXXXX).'],
   ];
   const guideSheet = XLSX.utils.aoa_to_sheet(instructionsRows);
   guideSheet['!cols'] = [{ wch: 24 }, { wch: 92 }];
@@ -507,8 +508,7 @@ export function parseBulkSpreadsheet(
 
       const imageUrls = splitTokens(mapped.imageUrls, /[\s,;\n]+/)
         .map((u) => u.trim())
-        .filter((u) => isSafeImageUrl(u))
-        .slice(0, 7);
+        .filter((u) => isSafeImageUrl(u));
 
       const deliveryModeRaw = String(mapped.deliveryMode ?? '').trim().toLowerCase();
       const deliveryDate = parseExcelDateToIso(mapped.deliveryDate);
@@ -618,7 +618,7 @@ export function validateBulkRow(
     knownCategories.length > 0 &&
     !knownCategories.some((c) => c.toLowerCase() === row.category.trim().toLowerCase())
   ) {
-    warnings.push(`New category "${row.category}" will appear on the store once imported.`);
+    warnings.push(`New category "${row.category}" will be auto-created (no photo — add it later in Admin → Categories).`);
   }
   if (!row.sku || row.sku.trim().length < 2) {
     errors.push('SKU must be at least 2 characters.');
@@ -754,4 +754,51 @@ export function matchBulkPhotosToRows(
   });
 
   return { matches, unmatchedIndices };
+}
+
+/**
+ * Detects a matching colour label from a photo filename (e.g., "KR-01_rose_pink_2.jpg" -> "Rose Pink").
+ * Returns "" when no specific colour matches (or when the row only has "Standard").
+ */
+export function detectPhotoColorFromFileName(
+  fileName: string,
+  rowColors: string[]
+): string {
+  const cleanColors = rowColors
+    .map((c) => c.trim())
+    .filter((c) => c && c.toLowerCase() !== 'standard');
+  if (cleanColors.length === 0) return '';
+
+  const paddedFile = `-${normalizeMatchToken(fileName)}-`;
+  const sorted = [...cleanColors].sort((a, b) => b.length - a.length);
+  for (const color of sorted) {
+    const token = normalizeMatchToken(color);
+    if (token.length >= 2 && paddedFile.includes(`-${token}-`)) {
+      return color;
+    }
+  }
+  return '';
+}
+
+/**
+ * Returns deduplicated, normalized category names from bulk rows that do not yet exist
+ * in knownCategories (case-insensitive comparison).
+ */
+export function findNewCategories(
+  rowCategories: string[],
+  knownCategories: string[]
+): string[] {
+  const knownLower = new Set(knownCategories.map((c) => c.trim().toLowerCase()));
+  const seen = new Set<string>();
+  const created: string[] = [];
+
+  for (const raw of rowCategories) {
+    const clean = normalizeCategoryName(raw);
+    if (clean.length < 2) continue;
+    const lower = clean.toLowerCase();
+    if (knownLower.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    created.push(clean);
+  }
+  return created;
 }

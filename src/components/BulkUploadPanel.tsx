@@ -13,22 +13,30 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { ProductCategory, ProductStatus } from '../types';
+import { ProductCategory, ProductStatus, StorePublicConfig } from '../types';
 import {
   BulkProductRow,
   BULK_TEMPLATE_FILENAME,
+  detectPhotoColorFromFileName,
   downloadBulkTemplateExcel,
+  findNewCategories,
   matchBulkPhotosToRows,
   parseBulkSpreadsheet,
   validateBulkRow,
 } from '../utils/bulkProducts';
-import { compressProductImages, MAX_PRODUCT_PHOTOS } from '../utils/imageUpload';
+import { compressGalleryImages } from '../utils/imageUpload';
 import { formatFriendlyError, formatINR, slugifyProductId } from '../utils/commerce';
 import { buildDefaultVariants } from '../utils/inventory';
-import { saveProductAdmin } from '../services/store';
+import {
+  ensureCategoriesExistAdmin,
+  saveProductAdmin,
+  saveProductGalleryAdmin,
+} from '../services/store';
 
 interface BulkUploadPanelProps {
   categories: string[];
+  storeConfig: StorePublicConfig;
+  onStoreConfigChanged: (cfg: StorePublicConfig) => void;
   partner1Info: { name: string; phone: string };
   partner2Info: { name: string; phone: string };
   actorUid: string;
@@ -53,6 +61,8 @@ interface RowImportState {
 
 export function BulkUploadPanel({
   categories,
+  storeConfig,
+  onStoreConfigChanged,
   partner1Info,
   partner2Info,
   actorUid,
@@ -63,6 +73,7 @@ export function BulkUploadPanel({
   const bulkPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rows, setRows] = useState<BulkProductRow[]>([]);
+  const [rowPhotoColors, setRowPhotoColors] = useState<Record<string, string[]>>({});
   const [fileName, setFileName] = useState('');
   const [parseError, setParseError] = useState('');
   const [unmappedHeaders, setUnmappedHeaders] = useState<string[]>([]);
@@ -122,6 +133,7 @@ export function BulkUploadPanel({
       }
       setFileName(file.name);
       setRows(parsed.rows);
+      setRowPhotoColors({});
       setUnmappedHeaders(parsed.unmappedHeaders);
     } catch {
       setParseError('Could not read the selected file. Please try again with a valid .xlsx or .csv file.');
@@ -147,14 +159,20 @@ export function BulkUploadPanel({
     if (!target) return;
     setRowBusyPhoto(rowId);
     try {
-      const { dataUrls, errors } = await compressProductImages(
-        files,
-        target.imageUrls.length,
-        target.imageUrls
-      );
+      const { dataUrls, errors } = await compressGalleryImages(files);
       if (dataUrls.length > 0) {
+        const detectedColors = files.slice(0, dataUrls.length).map((f) =>
+          detectPhotoColorFromFileName(f.name, target.colors)
+        );
         updateRow(rowId, {
-          imageUrls: [...target.imageUrls, ...dataUrls].slice(0, MAX_PRODUCT_PHOTOS),
+          imageUrls: [...target.imageUrls, ...dataUrls],
+        });
+        setRowPhotoColors((prev) => {
+          const existing = prev[rowId] || target.imageUrls.map(() => '');
+          return {
+            ...prev,
+            [rowId]: [...existing, ...detectedColors],
+          };
         });
       }
       if (errors.length > 0) {
@@ -170,6 +188,24 @@ export function BulkUploadPanel({
     if (!target) return;
     updateRow(rowId, {
       imageUrls: target.imageUrls.filter((_, i) => i !== imgIdx),
+    });
+    setRowPhotoColors((prev) => {
+      const existing = prev[rowId] || target.imageUrls.map(() => '');
+      return {
+        ...prev,
+        [rowId]: existing.filter((_, i) => i !== imgIdx),
+      };
+    });
+  };
+
+  const handleChangeRowPhotoColor = (rowId: string, imgIdx: number, color: string) => {
+    const target = rows.find((r) => r.rowId === rowId);
+    if (!target) return;
+    setRowPhotoColors((prev) => {
+      const existing = [...(prev[rowId] || target.imageUrls.map(() => ''))];
+      while (existing.length < target.imageUrls.length) existing.push('');
+      existing[imgIdx] = color;
+      return { ...prev, [rowId]: existing };
     });
   };
 
@@ -187,15 +223,21 @@ export function BulkUploadPanel({
       );
       let attachedCount = 0;
       const updatedMap = new Map<string, string[]>();
+      const updatedColorMap = new Map<string, string[]>();
 
       for (const [rowId, idxList] of Object.entries(matches)) {
         const row = rows.find((r) => r.rowId === rowId);
         if (!row) continue;
-        const rowFiles = idxList.map((i) => files[i]).slice(0, MAX_PRODUCT_PHOTOS - row.imageUrls.length);
+        const rowFiles = idxList.map((i) => files[i]);
         if (rowFiles.length === 0) continue;
-        const { dataUrls } = await compressProductImages(rowFiles, row.imageUrls.length, row.imageUrls);
+        const { dataUrls } = await compressGalleryImages(rowFiles);
         if (dataUrls.length > 0) {
-          updatedMap.set(rowId, [...row.imageUrls, ...dataUrls].slice(0, MAX_PRODUCT_PHOTOS));
+          const detected = rowFiles.slice(0, dataUrls.length).map((f) =>
+            detectPhotoColorFromFileName(f.name, row.colors)
+          );
+          const existingColors = rowPhotoColors[rowId] || row.imageUrls.map(() => '');
+          updatedMap.set(rowId, [...row.imageUrls, ...dataUrls]);
+          updatedColorMap.set(rowId, [...existingColors, ...detected]);
           attachedCount += dataUrls.length;
         }
       }
@@ -204,6 +246,13 @@ export function BulkUploadPanel({
         setRows((prev) =>
           prev.map((r) => (updatedMap.has(r.rowId) ? { ...r, imageUrls: updatedMap.get(r.rowId)! } : r))
         );
+        setRowPhotoColors((prev) => {
+          const next = { ...prev };
+          for (const [rowId, cols] of updatedColorMap.entries()) {
+            next[rowId] = cols;
+          }
+          return next;
+        });
       }
 
       if (unmatchedIndices.length > 0) {
@@ -328,7 +377,7 @@ export function BulkUploadPanel({
             archived: finalStatus === 'hidden',
             status: finalStatus,
             imageUrl: row.imageUrls[0],
-            imageUrls: row.imageUrls.slice(0, MAX_PRODUCT_PHOTOS),
+            imageUrls: [row.imageUrls[0]],
             uploadedByAdminId: chosenOwner,
             uploadedByName: ownerInfo.name,
             uploadedByPhone: ownerInfo.phone,
@@ -348,10 +397,25 @@ export function BulkUploadPanel({
           actorUid
         );
 
+        // Save ALL photos (unlimited, with per-colour tags) into the gallery subcollection
+        const colorsForRow = rowPhotoColors[row.rowId] || [];
+        const defaultColor = row.colors.length === 1 && row.colors[0] !== 'Standard' ? row.colors[0] : '';
+        await saveProductGalleryAdmin(
+          id,
+          row.imageUrls.map((url, idx) => ({
+            color: (colorsForRow[idx] ?? defaultColor).trim(),
+            imageUrl: url,
+            sortOrder: idx,
+          }))
+        );
+
         savedCount += 1;
         setRowStates((prev) => ({
           ...prev,
-          [row.rowId]: { status: 'saved', message: `Saved as ${res.productCode}` },
+          [row.rowId]: {
+            status: 'saved',
+            message: `Saved as ${res.productCode} (${row.imageUrls.length} photo${row.imageUrls.length === 1 ? '' : 's'})`,
+          },
         }));
       } catch (err) {
         failedCount += 1;
@@ -367,9 +431,31 @@ export function BulkUploadPanel({
       setImportProgress({ done: i + 1, total: readyRows.length });
     }
 
+    // Auto-create any new categories introduced by imported rows (NO image — admin adds image later)
+    let createdCats: string[] = [];
+    if (savedCount > 0) {
+      try {
+        const importedCats = readyRows.map((entry) => entry.row.category).filter(Boolean);
+        const expectedNew = findNewCategories(importedCats, categories);
+        if (expectedNew.length > 0) {
+          const catRes = await ensureCategoriesExistAdmin(importedCats, categories, storeConfig);
+          createdCats = catRes.created;
+          if (catRes.updatedConfig) {
+            onStoreConfigChanged(catRes.updatedConfig);
+          }
+        }
+      } catch {
+        // Non-fatal: products were already imported successfully
+      }
+    }
+
     setImporting(false);
+    const catNote =
+      createdCats.length > 0
+        ? ` Auto-created ${createdCats.length} new categor${createdCats.length === 1 ? 'y' : 'ies'} (${createdCats.join(', ')}) — add photos manually in Admin → Categories.`
+        : '';
     setImportSummary(
-      `Bulk import finished: ${savedCount} added${failedCount > 0 ? `, ${failedCount} failed` : ''}.`
+      `Bulk import finished: ${savedCount} added${failedCount > 0 ? `, ${failedCount} failed` : ''}.${catNote}`
     );
     if (savedCount > 0) {
       await onComplete();
@@ -648,25 +734,46 @@ export function BulkUploadPanel({
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    {/* Thumbnails + Manual Add Photo */}
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      {row.imageUrls.map((url, idx) => (
-                        <div key={`${row.rowId}-img-${idx}`} className="relative w-12 h-14 bg-[#F3F1EC] border border-[#E6E2DA] overflow-hidden">
-                          <img src={url} alt="" className="w-full h-full object-cover object-top" />
-                          {!isSaved && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveRowPhoto(row.rowId, idx)}
-                              aria-label="Remove photo"
-                              className="absolute top-0 right-0 w-4 h-4 bg-black/75 text-white flex items-center justify-center cursor-pointer"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                      {!isSaved && row.imageUrls.length < MAX_PRODUCT_PHOTOS && (
-                        <label className="w-12 h-14 border border-dashed border-[#A68232] bg-[#FAF9F6] flex flex-col items-center justify-center text-[9px] text-[#A68232] cursor-pointer hover:bg-[#FFF9ED]">
+                    {/* Thumbnails + Colour Tag + Manual Add Photo (unlimited) */}
+                    <div className="flex items-start gap-1.5 shrink-0 flex-wrap max-w-[260px]">
+                      {row.imageUrls.map((url, idx) => {
+                        const assignableColors = row.colors.filter((c) => c && c.toLowerCase() !== 'standard');
+                        const selectedTag = (rowPhotoColors[row.rowId] || [])[idx] || '';
+                        return (
+                          <div key={`${row.rowId}-img-${idx}`} className="flex flex-col w-14 border border-[#E6E2DA] bg-white overflow-hidden">
+                            <div className="relative w-14 h-14 bg-[#F3F1EC]">
+                              <img src={url} alt="" className="w-full h-full object-cover object-top" />
+                              {!isSaved && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRowPhoto(row.rowId, idx)}
+                                  aria-label="Remove photo"
+                                  className="absolute top-0 right-0 w-4 h-4 bg-black/75 text-white flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                            {!isSaved && assignableColors.length > 0 && (
+                              <select
+                                value={selectedTag}
+                                onChange={(e) => handleChangeRowPhotoColor(row.rowId, idx, e.target.value)}
+                                aria-label={`Colour tag for row ${row.excelRow} photo ${idx + 1}`}
+                                className="w-full text-[9px] bg-white border-t border-[#E6E2DA] px-0.5 py-0.5 text-[#111111] focus:outline-none"
+                              >
+                                <option value="">All</option>
+                                {assignableColors.map((c) => (
+                                  <option key={`${row.rowId}-ct-${idx}-${c}`} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {!isSaved && (
+                        <label className="w-14 h-14 border border-dashed border-[#A68232] bg-[#FAF9F6] flex flex-col items-center justify-center text-[9px] text-[#A68232] cursor-pointer hover:bg-[#FFF9ED]">
                           <input
                             type="file"
                             accept="image/jpeg,image/png,image/webp"

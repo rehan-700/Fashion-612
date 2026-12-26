@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
-import { Product, Review, StorePublicConfig } from '../types';
+import { Product, ProductGalleryImage, Review, StorePublicConfig } from '../types';
 import {
   buildWhatsAppProductUrl,
   calculateDiscountPercent,
@@ -38,7 +38,12 @@ import {
   getVariantAvailableStock,
   isLowStock,
 } from '../utils/inventory';
-import { createProductReview, fetchProductReviews, formatOrderDate } from '../services/store';
+import {
+  createProductReview,
+  fetchProductGallery,
+  fetchProductReviews,
+  formatOrderDate,
+} from '../services/store';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -80,6 +85,7 @@ export function ProductDetailModal({
   const [activeImgIdx, setActiveImgIdx] = useState(0);
   const [failedIndices, setFailedIndices] = useState<Record<number, boolean>>({});
 
+  const [galleryDocs, setGalleryDocs] = useState<ProductGalleryImage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
@@ -101,10 +107,14 @@ export function ProductDetailModal({
     setShowSizeGuide(false);
     setReviewError('');
     setReviewComment('');
+    setGalleryDocs([]);
 
     let active = true;
     fetchProductReviews(product.id).then((list) => {
       if (active) setReviews(list);
+    });
+    fetchProductGallery(product.id).then((items) => {
+      if (active) setGalleryDocs(items);
     });
     return () => {
       active = false;
@@ -122,16 +132,41 @@ export function ProductDetailModal({
 
   if (!product) return null;
 
-  const gallery =
-    Array.isArray(product.imageUrls) && product.imageUrls.length > 0
-      ? product.imageUrls
-      : [product.imageUrl];
-  const safeIdx = Math.min(activeImgIdx, gallery.length - 1);
-  const currentImg = gallery[safeIdx];
-
   const colors = getProductColors(product);
   const chosenSize = selectedSize || product.sizes[0] || 'Free Size';
   const chosenColor = selectedColor || colors[0] || 'Standard';
+
+  // Strictly isolate photos per selected colour when gallery subcollection docs exist
+  const chosenColorLower = chosenColor.trim().toLowerCase();
+  const isGeneralTag = (c: string) => {
+    const lc = (c || '').trim().toLowerCase();
+    return lc === '' || lc === 'standard' || lc === 'all' || lc === 'general';
+  };
+  const colorSpecificUrls = galleryDocs
+    .filter((d) => (d.color || '').trim().toLowerCase() === chosenColorLower)
+    .map((d) => d.imageUrl)
+    .filter(Boolean);
+  const generalUrls = galleryDocs
+    .filter((d) => isGeneralTag(d.color))
+    .map((d) => d.imageUrl)
+    .filter(Boolean);
+
+  const legacyGallery =
+    Array.isArray(product.imageUrls) && product.imageUrls.length > 0
+      ? product.imageUrls
+      : [product.imageUrl];
+
+  const gallery =
+    colorSpecificUrls.length > 0
+      ? colorSpecificUrls
+      : galleryDocs.length > 0
+      ? generalUrls.length > 0
+        ? generalUrls
+        : [product.imageUrl]
+      : legacyGallery;
+
+  const safeIdx = Math.min(activeImgIdx, Math.max(0, gallery.length - 1));
+  const currentImg = gallery[safeIdx] || product.imageUrl;
   const variantStock = getVariantAvailableStock(product, chosenSize, chosenColor);
   const outOfStock = variantStock <= 0;
   const lowStock = isLowStock(variantStock);
@@ -458,21 +493,37 @@ export function ProductDetailModal({
                   <div className="flex flex-wrap gap-2">
                     {colors.map((c) => {
                       const active = chosenColor === c;
+                      const cLower = c.trim().toLowerCase();
+                      const cPhotoCount = galleryDocs.filter(
+                        (d) => (d.color || '').trim().toLowerCase() === cLower
+                      ).length;
                       return (
                         <button
                           key={c}
                           type="button"
                           onClick={() => {
                             setSelectedColor(c);
+                            setActiveImgIdx(0);
+                            setZoomed(false);
+                            setFailedIndices({});
                             setQuantity(1);
                           }}
-                          className={`px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
+                          className={`px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                             active
                               ? 'bg-black text-[#DFBE6F] border-black'
                               : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
                           }`}
                         >
-                          {c}
+                          <span>{c}</span>
+                          {cPhotoCount > 0 && (
+                            <span
+                              className={`text-[10px] tabular-nums ${
+                                active ? 'text-[#DFBE6F]/80' : 'text-[#787168]'
+                              }`}
+                            >
+                              ({cPhotoCount})
+                            </span>
+                          )}
                         </button>
                       );
                     })}

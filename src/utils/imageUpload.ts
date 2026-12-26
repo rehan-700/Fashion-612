@@ -197,3 +197,27 @@ export async function compressProductImages(
 
   return { dataUrls, errors };
 }
+
+/**
+ * Optimizes any number of gallery photos with NO count limit.
+ * Each photo is stored in its own Firestore subcollection document
+ * (/products/{productId}/gallery/{photoId}), so every single photo keeps full crisp HD quality
+ * (up to 1400px WebP, ~380 KB target / 440 KB ceiling) without sharing one document's 1 MB budget.
+ */
+export async function compressGalleryImages(
+  files: File[]
+): Promise<{ dataUrls: string[]; errors: string[] }> {
+  const dataUrls: string[] = [];
+  const errors: string[] = [];
+
+  for (const file of files) {
+    try {
+      const compressed = await compressProductImage(file, 380_000);
+      dataUrls.push(compressed);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : `Failed to process "${file.name}".`);
+    }
+  }
+
+  return { dataUrls, errors };
+}

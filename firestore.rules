@@ -355,15 +355,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGalleryImage(data, photoId) {
+      return data.keys().hasAll(['id', 'color', 'imageUrl', 'sortOrder', 'createdAt'])
+        && data.keys().hasOnly(['id', 'color', 'imageUrl', 'sortOrder', 'createdAt'])
+        && data.id is string && data.id == photoId && isValidId(photoId)
+        && data.color is string && data.color.size() <= 60
+        && isSafeImageUrl(data.imageUrl)
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.createdAt is timestamp;
+    }
+
     function isValidCoupon(data, couponCode) {
       return data.keys().hasAll(['code', 'type', 'value', 'minOrder', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['code', 'type', 'value', 'minOrder', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'type', 'value', 'minOrder', 'active', 'productIds', 'expiresAt', 'maxUses', 'usedCount', 'updatedAt'])
         && data.code is string && data.code == couponCode && data.code.size() >= 3 && data.code.size() <= 24
         && data.code.matches('^[A-Z0-9_\\-]+$')
         && data.type is string && data.type in ['percent', 'flat']
         && data.value is number && data.value > 0 && data.value <= 100000
         && data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 1000000
         && data.active is bool
+        && (!( 'productIds' in data ) || (data.productIds is list && data.productIds.size() <= 100 && (data.productIds.size() == 0 || data.productIds[0] is string)))
+        && (!( 'expiresAt' in data ) || (data.expiresAt is string && (data.expiresAt == '' || data.expiresAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))
+        && (!( 'maxUses' in data ) || (data.maxUses is number && data.maxUses >= 0 && data.maxUses <= 1000000))
+        && (!( 'usedCount' in data ) || (data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 1000000))
         && data.updatedAt is timestamp;
     }
 
@@ -544,6 +558,20 @@ service cloud.firestore {
           )
         );
         allow delete: if isAdmin() && isValidId(productId) && isValidId(variantId);
+      }
+
+      match /gallery/{photoId} {
+        allow get: if isValidId(productId) && isValidId(photoId);
+        allow list: if isValidId(productId);
+        allow create: if isAdmin() && isValidId(productId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && isValidGalleryImage(incoming(), photoId)
+          && incoming().createdAt == request.time;
+        allow update: if isAdmin() && isValidId(productId) && isValidId(photoId)
+          && isValidGalleryImage(incoming(), photoId)
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isAdmin() && isValidId(productId) && isValidId(photoId);
       }
 
       match /reviews/{reviewId} {
@@ -762,8 +790,18 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(couponCode) && isValidCoupon(incoming(), couponCode)
         && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(couponCode) && isValidCoupon(incoming(), couponCode)
-        && incoming().code == existing().code && incoming().updatedAt == request.time;
+      allow update: if isValidId(couponCode) && isValidCoupon(incoming(), couponCode)
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().active == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && incoming().usedCount == existing().get('usedCount', 0) + 1
+            && (existing().get('maxUses', 0) == 0 || incoming().usedCount <= existing().get('maxUses', 0))
+          )
+        );
       allow delete: if isAdmin() && isValidId(couponCode);
     }
 

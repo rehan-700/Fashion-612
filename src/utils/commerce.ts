@@ -10,11 +10,126 @@ export function calculateDiscountPercent(mrp: number, price: number): number {
   return Math.round(((mrp - price) / mrp) * 100);
 }
 
+export function isCouponExpired(coupon: Coupon | null | undefined, now: Date = new Date()): boolean {
+  if (!coupon || !coupon.expiresAt) return false;
+  if (!isValidIsoDate(coupon.expiresAt)) return false;
+  return getTodayISTIso(now) > coupon.expiresAt;
+}
+
+export function isCouponLimitReached(coupon: Coupon | null | undefined): boolean {
+  if (!coupon) return false;
+  const max = Math.max(0, Math.round(Number(coupon.maxUses) || 0));
+  if (max === 0) return false;
+  const used = Math.max(0, Math.round(Number(coupon.usedCount) || 0));
+  return used >= max;
+}
+
+export interface CouponEligibilityResult {
+  valid: boolean;
+  reason?: string;
+  eligibleSubtotal: number;
+  discount: number;
+}
+
+export function evaluateCouponForItems(
+  items: Array<{ productId: string; price: number; quantity: number }>,
+  coupon: Coupon | null | undefined,
+  now: Date = new Date()
+): CouponEligibilityResult {
+  const fullSubtotal = items.reduce(
+    (sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0),
+    0
+  );
+  if (!coupon || !coupon.active) {
+    return {
+      valid: false,
+      reason: 'Invalid or inactive coupon code.',
+      eligibleSubtotal: 0,
+      discount: 0,
+    };
+  }
+  if (isCouponExpired(coupon, now)) {
+    return {
+      valid: false,
+      reason: `Coupon ${coupon.code} expired on ${coupon.expiresAt}.`,
+      eligibleSubtotal: 0,
+      discount: 0,
+    };
+  }
+  if (isCouponLimitReached(coupon)) {
+    return {
+      valid: false,
+      reason: `Coupon ${coupon.code} has reached its maximum usage limit.`,
+      eligibleSubtotal: 0,
+      discount: 0,
+    };
+  }
+
+  const restrictedIds = Array.isArray(coupon.productIds)
+    ? coupon.productIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+
+  const eligibleItems =
+    restrictedIds.length > 0
+      ? items.filter((item) => restrictedIds.includes(item.productId))
+      : items;
+
+  const eligibleSubtotal = eligibleItems.reduce(
+    (sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0),
+    0
+  );
+
+  if (restrictedIds.length > 0 && eligibleItems.length === 0) {
+    return {
+      valid: false,
+      reason: `Coupon ${coupon.code} only applies to specific selected product(s) not in your bag.`,
+      eligibleSubtotal: 0,
+      discount: 0,
+    };
+  }
+
+  const minCheckBase = restrictedIds.length > 0 ? eligibleSubtotal : fullSubtotal;
+  if (minCheckBase < coupon.minOrder) {
+    return {
+      valid: false,
+      reason:
+        restrictedIds.length > 0
+          ? `Add ${formatINR(coupon.minOrder - eligibleSubtotal)} more of eligible product(s) to use ${coupon.code}.`
+          : `Add ${formatINR(coupon.minOrder - fullSubtotal)} more to use ${coupon.code}.`,
+      eligibleSubtotal,
+      discount: 0,
+    };
+  }
+
+  if (eligibleSubtotal <= 0) {
+    return {
+      valid: false,
+      reason: 'Add eligible items to your bag to use this coupon.',
+      eligibleSubtotal: 0,
+      discount: 0,
+    };
+  }
+
+  const discount =
+    coupon.type === 'percent'
+      ? Math.min(eligibleSubtotal, Math.round((eligibleSubtotal * coupon.value) / 100))
+      : Math.min(eligibleSubtotal, Math.round(coupon.value));
+
+  return {
+    valid: true,
+    eligibleSubtotal,
+    discount,
+  };
+}
+
 export function calculateCouponDiscount(
   subtotal: number,
-  coupon: Coupon | null
+  coupon: Coupon | null,
+  now: Date = new Date()
 ): number {
   if (!coupon || !coupon.active || subtotal <= 0) return 0;
+  if (isCouponExpired(coupon, now)) return 0;
+  if (isCouponLimitReached(coupon)) return 0;
   if (subtotal < coupon.minOrder) return 0;
   if (coupon.type === 'percent') {
     const raw = (subtotal * coupon.value) / 100;
@@ -50,7 +165,7 @@ export function calculateCartTotals(
     0
   );
   const savingsFromMrp = Math.max(0, mrpTotal - subtotal);
-  const discount = calculateCouponDiscount(subtotal, coupon);
+  const discount = coupon ? evaluateCouponForItems(items, coupon).discount : 0;
   const afterDiscount = Math.max(0, subtotal - discount);
   const appliedShipping =
     itemCount === 0 || afterDiscount >= freeShippingThreshold ? 0 : shippingFee;

@@ -259,7 +259,7 @@
     },
     "Coupon": {
       "title": "Coupon",
-      "description": "Promotional discount code.",
+      "description": "Promotional discount code with optional product restriction, expiry date, and usage cap.",
       "type": "object",
       "properties": {
         "code": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
@@ -267,9 +267,26 @@
         "value": { "type": "number" },
         "minOrder": { "type": "number" },
         "active": { "type": "boolean" },
+        "productIds": { "type": "array" },
+        "expiresAt": { "type": "string", "maxLength": 10 },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "type", "value", "minOrder", "active", "updatedAt"]
+    },
+    "ProductGalleryImage": {
+      "title": "ProductGalleryImage",
+      "description": "Individual product photo tagged to a colour, stored under /products/{productId}/gallery/{photoId} to allow unlimited photos beyond the 1 MB parent doc limit.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "color": { "type": "string", "maxLength": 60 },
+        "imageUrl": { "type": "string" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "color", "imageUrl", "sortOrder", "createdAt"]
     },
     "StorePublicConfig": {
       "title": "StorePublicConfig",
@@ -347,6 +364,10 @@
     "/products/{productId}/variants/{variantId}": {
       "schema": { "$ref": "ProductVariant" },
       "description": "Per-variant physical and reserved stock with atomic customer reservation rules."
+    },
+    "/products/{productId}/gallery/{photoId}": {
+      "schema": { "$ref": "ProductGalleryImage" },
+      "description": "Unlimited per-colour product gallery photos stored separately from the product document."
     },
     "/products/{productId}/reviews/{reviewId}": {
       "schema": { "$ref": "Review" },

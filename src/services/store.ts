@@ -38,6 +38,7 @@ import {
   PaymentStatus,
   Product,
   ProductCost,
+  ProductGalleryImage,
   ProductStatus,
   ProductVariant,
   RefundStatus,
@@ -54,9 +55,9 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   buildOrderTrackingKey,
-  calculateCouponDiscount,
   cleanRealPhone,
   emailToInviteId,
+  evaluateCouponForItems,
   formatWhatsAppDigits,
   generateTrackingCode,
   isSafeImageUrl,
@@ -480,6 +481,168 @@ export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
     await deleteDoc(doc(db, 'categories', categoryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Automatically creates any new category documents (with empty imageUrl so admin can
+ * upload the photo manually later) and removes them from hiddenCategories if needed.
+ * Returns the list of newly created category names.
+ */
+export async function ensureCategoriesExistAdmin(
+  categoryNames: string[],
+  existingKnownNames: string[],
+  storeConfig: StorePublicConfig
+): Promise<{ created: string[]; updatedConfig: StorePublicConfig | null }> {
+  const knownLower = new Set(existingKnownNames.map((n) => n.trim().toLowerCase()));
+  const uniqueMissing: string[] = [];
+  const seenMissing = new Set<string>();
+
+  for (const raw of categoryNames) {
+    const clean = normalizeCategoryName(raw);
+    if (clean.length < 2) continue;
+    const lower = clean.toLowerCase();
+    if (knownLower.has(lower) || seenMissing.has(lower)) continue;
+    seenMissing.add(lower);
+    uniqueMissing.push(clean);
+  }
+
+  if (uniqueMissing.length === 0) {
+    return { created: [], updatedConfig: null };
+  }
+
+  const created: string[] = [];
+  const hiddenSet = new Set((storeConfig.hiddenCategories || []).map((h) => h.toLowerCase()));
+  let unhidAny = false;
+  let sortBase = existingKnownNames.length + 1;
+
+  for (const catName of uniqueMissing) {
+    const lower = catName.toLowerCase();
+    if (hiddenSet.has(lower)) {
+      hiddenSet.delete(lower);
+      unhidAny = true;
+    }
+    await saveCategoryAdmin(catName, '', sortBase++);
+    created.push(catName);
+  }
+
+  let updatedConfig: StorePublicConfig | null = null;
+  if (unhidAny) {
+    updatedConfig = {
+      ...storeConfig,
+      hiddenCategories: Array.from(hiddenSet),
+    };
+    await saveStorePublicConfig(updatedConfig);
+  }
+
+  return { created, updatedConfig };
+}
+
+// -----------------------------------------------------------------------------
+// Unlimited Per-Colour Product Gallery (/products/{productId}/gallery/{photoId})
+// -----------------------------------------------------------------------------
+export async function fetchProductGallery(productId: string): Promise<ProductGalleryImage[]> {
+  if (!productId) return [];
+  try {
+    const q = query(
+      collection(db, 'products', productId, 'gallery'),
+      orderBy('sortOrder', 'asc'),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Omit<ProductGalleryImage, 'id'>;
+      return {
+        id: d.id,
+        color: (data.color || '').trim(),
+        imageUrl: data.imageUrl || '',
+        sortOrder: Number(data.sortOrder) || 0,
+        createdAt: data.createdAt,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveProductGalleryAdmin(
+  productId: string,
+  items: Array<{ id?: string; color: string; imageUrl: string; sortOrder?: number }>
+): Promise<ProductGalleryImage[]> {
+  const cleanItems = items
+    .map((item, idx) => ({
+      id:
+        item.id && /^[a-zA-Z0-9_-]{1,64}$/.test(item.id)
+          ? item.id
+          : `img_${idx}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      color: (item.color || '').trim().slice(0, 60),
+      imageUrl: (item.imageUrl || '').trim(),
+      sortOrder: typeof item.sortOrder === 'number' ? Math.max(0, Math.min(10000, Math.round(item.sortOrder))) : idx,
+    }))
+    .filter((item) => isSafeImageUrl(item.imageUrl));
+
+  try {
+    const existingSnap = await getDocs(collection(db, 'products', productId, 'gallery'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const existingMap = new Map(existingSnap.docs.map((d) => [d.id, d.data()]));
+    const nextIds = new Set(cleanItems.map((i) => i.id));
+
+    // Firestore writeBatch supports up to 500 ops; chunk safely at 200.
+    const ops: Array<() => void> = [];
+    let batch = writeBatch(db);
+    let opCount = 0;
+
+    const flushIfNeeded = async () => {
+      if (opCount >= 180) {
+        await batch.commit();
+        batch = writeBatch(db);
+        opCount = 0;
+      }
+    };
+
+    for (const oldId of existingIds) {
+      if (!nextIds.has(oldId)) {
+        batch.delete(doc(db, 'products', productId, 'gallery', oldId));
+        opCount += 1;
+        await flushIfNeeded();
+      }
+    }
+
+    for (const item of cleanItems) {
+      const prev = existingMap.get(item.id);
+      const ref = doc(db, 'products', productId, 'gallery', item.id);
+      if (prev) {
+        // Only write if colour, order, or image actually changed
+        if (prev.color !== item.color || prev.sortOrder !== item.sortOrder || prev.imageUrl !== item.imageUrl) {
+          batch.update(ref, {
+            id: item.id,
+            color: item.color,
+            imageUrl: item.imageUrl,
+            sortOrder: item.sortOrder,
+          });
+          opCount += 1;
+          await flushIfNeeded();
+        }
+      } else {
+        batch.set(ref, {
+          id: item.id,
+          color: item.color,
+          imageUrl: item.imageUrl,
+          sortOrder: item.sortOrder,
+          createdAt: serverTimestamp(),
+        });
+        opCount += 1;
+        await flushIfNeeded();
+      }
+    }
+
+    if (opCount > 0) {
+      await batch.commit();
+    }
+    void ops;
+    return cleanItems.map((i) => ({ id: i.id, color: i.color, imageUrl: i.imageUrl, sortOrder: i.sortOrder }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `products/${productId}/gallery`);
   }
 }
 
@@ -1336,8 +1499,9 @@ export async function createCustomerOrder(
           : DEFAULT_STORE_CONFIG.freeShippingThreshold;
 
       let coupon: Coupon | null = null;
+      let cleanCoupon = '';
       if (orderData.couponCode) {
-        const cleanCoupon = orderData.couponCode.trim().toUpperCase();
+        cleanCoupon = orderData.couponCode.trim().toUpperCase();
         const couponSnap = await tx.get(doc(db, 'coupons', cleanCoupon));
         if (couponSnap.exists()) {
           coupon = couponSnap.data() as Coupon;
@@ -1452,11 +1616,32 @@ export async function createCustomerOrder(
         sanitizedItems.push(cleanItem);
       }
 
-      const authDiscount = calculateCouponDiscount(authoritativeSubtotal, coupon);
+      let authDiscount = 0;
+      if (coupon) {
+        const evalItems = sanitizedItems.map((si) => ({
+          productId: String(si.productId || ''),
+          price: Number(si.price) || 0,
+          quantity: Number(si.quantity) || 0,
+        }));
+        const eligibility = evaluateCouponForItems(evalItems, coupon);
+        if (!eligibility.valid) {
+          throw new Error(eligibility.reason || `Coupon ${cleanCoupon} cannot be applied to this order.`);
+        }
+        authDiscount = eligibility.discount;
+      }
       const afterDiscount = Math.max(0, authoritativeSubtotal - authDiscount);
       const authShipping = afterDiscount >= freeThreshold ? 0 : fee;
       const authTotal = afterDiscount + authShipping;
       const assignedAdmins = Array.from(adminSet).slice(0, 2);
+
+      // Atomically increment coupon usage count when redeemed
+      if (coupon && cleanCoupon && authDiscount > 0) {
+        const nextUsed = Math.max(0, Math.round(Number(coupon.usedCount) || 0)) + 1;
+        tx.update(doc(db, 'coupons', cleanCoupon), {
+          usedCount: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       // Apply variant reservations atomically for signed-in users
       if (!isGuest) {
@@ -1544,7 +1729,15 @@ export async function createCustomerOrder(
 
     return txResult;
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('stock') || error.message.includes('sold out') || error.message.includes('unavailable'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('stock') ||
+        error.message.includes('sold out') ||
+        error.message.includes('unavailable') ||
+        error.message.includes('Coupon') ||
+        error.message.includes('expired') ||
+        error.message.includes('usage limit'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1900,15 +2093,33 @@ export async function saveCouponAdmin(
 ): Promise<void> {
   const cleanCode = coupon.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
   const path = `coupons/${cleanCode}`;
+  const cleanProductIds = Array.isArray(coupon.productIds)
+    ? Array.from(
+        new Set(
+          coupon.productIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^[a-zA-Z0-9_-]{1,64}$/.test(id))
+        )
+      ).slice(0, 100)
+    : [];
+  const cleanExpiry = coupon.expiresAt && isValidIsoDate(coupon.expiresAt) ? coupon.expiresAt : '';
+  const cleanMaxUses = Math.max(0, Math.min(1000000, Math.round(Number(coupon.maxUses) || 0)));
+  const cleanUsedCount = Math.max(0, Math.min(1000000, Math.round(Number(coupon.usedCount) || 0)));
+
   try {
-    await setDoc(doc(db, 'coupons', cleanCode), {
+    const payload: Record<string, unknown> = {
       code: cleanCode,
       type: coupon.type,
       value: Math.max(1, Math.round(Number(coupon.value))),
       minOrder: Math.max(0, Math.round(Number(coupon.minOrder))),
       active: Boolean(coupon.active),
+      productIds: cleanProductIds,
+      expiresAt: cleanExpiry,
+      maxUses: cleanMaxUses,
+      usedCount: cleanUsedCount,
       updatedAt: serverTimestamp(),
-    });
+    };
+    await setDoc(doc(db, 'coupons', cleanCode), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

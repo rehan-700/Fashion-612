@@ -71,6 +71,16 @@ export interface ProductVariant {
   updatedAt?: unknown;
 }
 
+/** Per-colour gallery image stored under /products/{productId}/gallery/{photoId}. */
+export interface ProductGalleryImage {
+  id: string;
+  /** Colour label this photo belongs to ("" or "Standard" means general/default photo). */
+  color: string;
+  imageUrl: string;
+  sortOrder: number;
+  createdAt?: unknown;
+}
+
 export interface Product {
   id: string;
   /** Clean URL slug for /product/<slug>. */
@@ -315,6 +325,14 @@ export interface Coupon {
   value: number;
   minOrder: number;
   active: boolean;
+  /** Empty or omitted = applies store-wide; non-empty = applies only to these product IDs. */
+  productIds?: string[];
+  /** Optional expiry date (YYYY-MM-DD, inclusive until end of day IST). */
+  expiresAt?: string;
+  /** Optional max total redemptions (0 or omitted = unlimited). */
+  maxUses?: number;
+  /** Total times this coupon has been redeemed on placed orders. */
+  usedCount?: number;
   updatedAt?: unknown;
 }
 
