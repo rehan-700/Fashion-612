@@ -93,6 +93,22 @@ export interface Product {
   /** Fixed reach-till date (YYYY-MM-DD) when deliveryMode is 'manual'. */
   deliveryDate?: string;
   returnPolicy?: string;
+  /** Product Highlights & Additional Details (all optional, shown only when filled). */
+  fitShape?: string;
+  length?: string;
+  neck?: string;
+  sleeveLength?: string;
+  sleeveStyling?: string;
+  pattern?: string;
+  printOrPatternType?: string;
+  netQuantity?: string;
+  numberOfPockets?: string;
+  occasion?: string;
+  hemline?: string;
+  brand?: string;
+  character?: string;
+  genericName?: string;
+  countryOfOrigin?: string;
   color?: string;
   colors?: string[];
   price: number;

@@ -1,8 +1,11 @@
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Copy,
   Heart,
   MessageCircle,
   Minus,
@@ -82,6 +85,8 @@ export function ProductDetailModal({
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
+  const [specsCopied, setSpecsCopied] = useState(false);
+  const [showAdditionalDetails, setShowAdditionalDetails] = useState(true);
 
   useEffect(() => {
     if (!product) return;
@@ -207,14 +212,53 @@ export function ProductDetailModal({
       : null;
 
   const customSizeChart = parseSizeChartRows(product.sizeChart);
-  const specItems: Array<{ label: string; value: string; mono?: boolean }> = [
-    { label: 'Product Code', value: publicCode, mono: true },
+  const displayColor =
+    chosenColor && chosenColor !== 'Standard'
+      ? chosenColor
+      : product.color?.trim() || '';
+
+  const highlightItems: Array<{ label: string; value: string }> = [
     ...(product.fabric?.trim() ? [{ label: 'Fabric', value: product.fabric.trim() }] : []),
-    ...(chosenColor && chosenColor !== 'Standard' ? [{ label: 'Colour', value: chosenColor }] : []),
+    ...(displayColor ? [{ label: 'Color', value: displayColor }] : []),
+    ...(product.fitShape?.trim() ? [{ label: 'Fit/Shape', value: product.fitShape.trim() }] : []),
+    ...(product.length?.trim() ? [{ label: 'Length', value: product.length.trim() }] : []),
+  ];
+
+  const additionalDetailItems: Array<{ label: string; value: string; mono?: boolean }> = [
+    ...(product.neck?.trim() ? [{ label: 'Neck', value: product.neck.trim() }] : []),
+    ...(product.sleeveLength?.trim() ? [{ label: 'Sleeve Length', value: product.sleeveLength.trim() }] : []),
+    ...(product.sleeveStyling?.trim() ? [{ label: 'Sleeve Styling', value: product.sleeveStyling.trim() }] : []),
+    ...(product.pattern?.trim() ? [{ label: 'Pattern', value: product.pattern.trim() }] : []),
+    ...(product.printOrPatternType?.trim() ? [{ label: 'Print Or Pattern Type', value: product.printOrPatternType.trim() }] : []),
+    ...(product.netQuantity?.trim() ? [{ label: 'Net Quantity (N)', value: product.netQuantity.trim() }] : []),
+    ...(product.numberOfPockets?.trim() ? [{ label: 'Number of Pockets', value: product.numberOfPockets.trim() }] : []),
+    ...(product.occasion?.trim() ? [{ label: 'Occasion', value: product.occasion.trim() }] : []),
+    ...(product.hemline?.trim() ? [{ label: 'Hemline', value: product.hemline.trim() }] : []),
+    ...(product.brand?.trim() ? [{ label: 'Brand', value: product.brand.trim() }] : []),
+    ...(product.character?.trim() ? [{ label: 'Character', value: product.character.trim() }] : []),
+    ...(product.genericName?.trim() ? [{ label: 'Generic Name', value: product.genericName.trim() }] : []),
+    ...(product.countryOfOrigin?.trim() ? [{ label: 'Country of Origin', value: product.countryOfOrigin.trim() }] : []),
+    { label: 'Product Code', value: publicCode, mono: true },
     ...(product.care?.trim() ? [{ label: 'Care', value: product.care.trim() }] : []),
     ...(product.packContents?.trim() ? [{ label: 'Pack Contains', value: product.packContents.trim() }] : []),
     ...(product.dispatchTime?.trim() ? [{ label: 'Dispatch Time', value: product.dispatchTime.trim() }] : []),
   ];
+
+  const handleCopySpecs = async () => {
+    const lines = [
+      `${product.name} (${publicCode})`,
+      `Price: ${formatINR(product.price)}`,
+      ...highlightItems.map((i) => `${i.label}: ${i.value}`),
+      ...additionalDetailItems.filter((i) => i.label !== 'Product Code').map((i) => `${i.label}: ${i.value}`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setSpecsCopied(true);
+      window.setTimeout(() => setSpecsCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const isPage = mode === 'page';
 
@@ -622,17 +666,73 @@ export function ProductDetailModal({
                 </p>
               )}
 
-              {/* Specifications — only shows fields that are actually filled */}
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 py-4 border-y border-[#E6E2DA] text-xs mb-4">
-                {specItems.map((item) => (
-                  <div key={item.label}>
-                    <dt className="text-[#5C564E] mb-0.5">{item.label}</dt>
-                    <dd className={`${item.mono ? 'font-mono' : ''} font-medium text-[#111111]`}>
-                      {item.value}
-                    </dd>
+              {/* Product Highlights (2-column grid with Copy) & Additional Details */}
+              <div className="py-4 border-y border-[#E6E2DA] space-y-4 mb-4">
+                {highlightItems.length > 0 && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <h3 className="text-sm font-semibold text-[#111111]">
+                        Product Highlights
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={handleCopySpecs}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider uppercase text-[#A68232] hover:text-[#111111] transition-colors cursor-pointer"
+                      >
+                        {specsCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-xs">
+                      {highlightItems.map((item) => (
+                        <div key={item.label}>
+                          <dt className="text-[#5C564E] mb-0.5">{item.label}</dt>
+                          <dd className="font-medium text-[#111111]">{item.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
                   </div>
-                ))}
-              </dl>
+                )}
+
+                <div className={highlightItems.length > 0 ? 'pt-3 border-t border-[#E6E2DA]/80' : ''}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdditionalDetails((v) => !v)}
+                    className="w-full flex items-center justify-between text-left cursor-pointer"
+                    aria-expanded={showAdditionalDetails}
+                  >
+                    <h3 className="text-sm font-semibold text-[#111111]">
+                      Additional Details
+                    </h3>
+                    {showAdditionalDetails ? (
+                      <ChevronUp className="w-4 h-4 text-[#5C564E]" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#5C564E]" />
+                    )}
+                  </button>
+                  {showAdditionalDetails && (
+                    <dl className="mt-3 space-y-2.5 text-xs">
+                      {additionalDetailItems.map((item) => (
+                        <div key={item.label} className="grid grid-cols-12 gap-2">
+                          <dt className="col-span-5 text-[#5C564E]">{item.label}</dt>
+                          <dd className={`col-span-7 ${item.mono ? 'font-mono' : ''} font-medium text-[#111111] break-words`}>
+                            {item.value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                </div>
+              </div>
 
               {deliveryEstimate && (
                 <div className="flex items-start gap-2.5 bg-[#FFF9ED] border border-[#C9A24B]/40 p-3 text-xs text-[#3B3630] mb-3">

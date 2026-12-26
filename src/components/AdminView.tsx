@@ -4,10 +4,13 @@ import {
   Boxes,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Database,
   Download,
   Edit3,
+  FileSpreadsheet,
   ImagePlus,
   Lock,
   LogOut,
@@ -106,6 +109,7 @@ import {
   exportProductsToExcel,
   exportTrackingAndOrdersToExcel,
 } from '../utils/exportExcel';
+import { BulkUploadPanel } from './BulkUploadPanel';
 import {
   adjustVariantStockAdmin,
   approveReturnRestockAdmin,
@@ -257,6 +261,23 @@ export function AdminView({
   const [prodDeliveryDate, setProdDeliveryDate] = useState('');
   const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
   const [prodReturnPolicy, setProdReturnPolicy] = useState('');
+  const [showBulkUpload, setShowBulkUpload] = useState(false);
+  const [showMoreDetailsForm, setShowMoreDetailsForm] = useState(false);
+  const [prodFitShape, setProdFitShape] = useState('');
+  const [prodLength, setProdLength] = useState('');
+  const [prodNeck, setProdNeck] = useState('');
+  const [prodSleeveLength, setProdSleeveLength] = useState('');
+  const [prodSleeveStyling, setProdSleeveStyling] = useState('');
+  const [prodPattern, setProdPattern] = useState('');
+  const [prodPrintType, setProdPrintType] = useState('');
+  const [prodNetQty, setProdNetQty] = useState('');
+  const [prodPockets, setProdPockets] = useState('');
+  const [prodOccasion, setProdOccasion] = useState('');
+  const [prodHemline, setProdHemline] = useState('');
+  const [prodBrand, setProdBrand] = useState('');
+  const [prodCharacter, setProdCharacter] = useState('');
+  const [prodGenericName, setProdGenericName] = useState('');
+  const [prodOrigin, setProdOrigin] = useState('');
   const [prodColor, setProdColor] = useState('');
   const [prodColorsText, setProdColorsText] = useState('');
   const [prodPrice, setProdPrice] = useState('1499');
@@ -643,6 +664,23 @@ export function AdminView({
     setProdDeliveryMode('auto');
     setProdDeliveryDate(addDaysToIsoDate(getTodayISTIso(), 5));
     setProdReturnPolicy('');
+    setProdFitShape('');
+    setProdLength('');
+    setProdNeck('');
+    setProdSleeveLength('');
+    setProdSleeveStyling('');
+    setProdPattern('');
+    setProdPrintType('');
+    setProdNetQty('');
+    setProdPockets('');
+    setProdOccasion('');
+    setProdHemline('');
+    setProdBrand('');
+    setProdCharacter('');
+    setProdGenericName('');
+    setProdOrigin('India');
+    setShowMoreDetailsForm(false);
+    setShowBulkUpload(false);
     setProdColor('');
     setProdColorsText('');
     setProdPrice('1499');
@@ -703,6 +741,29 @@ export function AdminView({
         : ''
     );
     setProdReturnPolicy(p.returnPolicy || '');
+    setProdFitShape(p.fitShape || '');
+    setProdLength(p.length || '');
+    setProdNeck(p.neck || '');
+    setProdSleeveLength(p.sleeveLength || '');
+    setProdSleeveStyling(p.sleeveStyling || '');
+    setProdPattern(p.pattern || '');
+    setProdPrintType(p.printOrPatternType || '');
+    setProdNetQty(p.netQuantity || '');
+    setProdPockets(p.numberOfPockets || '');
+    setProdOccasion(p.occasion || '');
+    setProdHemline(p.hemline || '');
+    setProdBrand(p.brand || '');
+    setProdCharacter(p.character || '');
+    setProdGenericName(p.genericName || '');
+    setProdOrigin(p.countryOfOrigin || '');
+    setShowMoreDetailsForm(
+      Boolean(
+        p.fitShape || p.length || p.neck || p.sleeveLength || p.sleeveStyling ||
+        p.pattern || p.printOrPatternType || p.netQuantity || p.numberOfPockets ||
+        p.occasion || p.hemline || p.brand || p.character || p.genericName || p.countryOfOrigin
+      )
+    );
+    setShowBulkUpload(false);
     setProdColor(p.color || colorsList[0] || '');
     setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
     setProdPrice(String(p.price));
@@ -865,6 +926,21 @@ export function AdminView({
               ? prodDeliveryDate
               : '',
           returnPolicy: prodReturnPolicy.trim(),
+          fitShape: prodFitShape.trim(),
+          length: prodLength.trim(),
+          neck: prodNeck.trim(),
+          sleeveLength: prodSleeveLength.trim(),
+          sleeveStyling: prodSleeveStyling.trim(),
+          pattern: prodPattern.trim(),
+          printOrPatternType: prodPrintType.trim(),
+          netQuantity: prodNetQty.trim(),
+          numberOfPockets: prodPockets.trim(),
+          occasion: prodOccasion.trim(),
+          hemline: prodHemline.trim(),
+          brand: prodBrand.trim(),
+          character: prodCharacter.trim(),
+          genericName: prodGenericName.trim(),
+          countryOfOrigin: prodOrigin.trim(),
           color: cleanColors[0] === 'Standard' ? prodColor : cleanColors[0],
           colors: cleanColors,
           price: priceNum,
@@ -1757,6 +1833,21 @@ export function AdminView({
                     )}
                     <button
                       type="button"
+                      onClick={() => {
+                        setShowProdForm(false);
+                        setShowBulkUpload((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border transition-colors cursor-pointer ${
+                        showBulkUpload
+                          ? 'bg-[#C9A24B] text-black border-[#C9A24B]'
+                          : 'bg-white text-[#111111] border-[#111111] hover:bg-[#F3F1EC]'
+                      }`}
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Bulk Upload (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={openNewProduct}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
                     >
@@ -1765,6 +1856,20 @@ export function AdminView({
                     </button>
                   </div>
                 </div>
+
+                {showBulkUpload && (
+                  <BulkUploadPanel
+                    categories={availableCategories}
+                    partner1Info={getPartnerInfo('partner1')}
+                    partner2Info={getPartnerInfo('partner2')}
+                    actorUid={user.uid}
+                    onComplete={async () => {
+                      await loadAll();
+                      await onCatalogChanged();
+                    }}
+                    onClose={() => setShowBulkUpload(false)}
+                  />
+                )}
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   {renderAdminCategoryFilter()}
@@ -2256,6 +2361,168 @@ export function AdminView({
                         placeholder="Leave blank to use store default return policy"
                         className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                       />
+                    </div>
+
+                    {/* Product Highlights & Additional Details */}
+                    <div className="bg-[#FAF9F6] border border-[#E6E2DA] p-4 space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowMoreDetailsForm((v) => !v)}
+                        className="w-full flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <div>
+                          <p className="text-xs font-semibold text-[#111111]">
+                            Product Highlights &amp; Additional Details (Optional)
+                          </p>
+                          <p className="text-[11px] text-[#5C564E]">
+                            Fit/Shape, Length, Neck, Sleeves, Pattern, Occasion, Brand, Country of Origin — blank fields are hidden from customers.
+                          </p>
+                        </div>
+                        {showMoreDetailsForm ? (
+                          <ChevronUp className="w-4 h-4 text-[#5C564E] shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-[#5C564E] shrink-0" />
+                        )}
+                      </button>
+                      {showMoreDetailsForm && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#E6E2DA] text-xs">
+                          <div>
+                            <label className="block font-medium mb-1">Fit / Shape</label>
+                            <input
+                              value={prodFitShape}
+                              onChange={(e) => setProdFitShape(e.target.value)}
+                              placeholder="e.g., Oversize, Straight, A-Line"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Length</label>
+                            <input
+                              value={prodLength}
+                              onChange={(e) => setProdLength(e.target.value)}
+                              placeholder="e.g., Regular, Knee Length"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Neck</label>
+                            <input
+                              value={prodNeck}
+                              onChange={(e) => setProdNeck(e.target.value)}
+                              placeholder="e.g., Round, V-Neck, Collar"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Sleeve Length</label>
+                            <input
+                              value={prodSleeveLength}
+                              onChange={(e) => setProdSleeveLength(e.target.value)}
+                              placeholder="e.g., Three-Quarter Sleeves"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Sleeve Styling</label>
+                            <input
+                              value={prodSleeveStyling}
+                              onChange={(e) => setProdSleeveStyling(e.target.value)}
+                              placeholder="e.g., Regular, Puff, Bell"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Pattern</label>
+                            <input
+                              value={prodPattern}
+                              onChange={(e) => setProdPattern(e.target.value)}
+                              placeholder="e.g., Printed, Solid, Embroidered"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Print Or Pattern Type</label>
+                            <input
+                              value={prodPrintType}
+                              onChange={(e) => setProdPrintType(e.target.value)}
+                              placeholder="e.g., Typography, Floral"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Net Quantity (N)</label>
+                            <input
+                              value={prodNetQty}
+                              onChange={(e) => setProdNetQty(e.target.value)}
+                              placeholder="e.g., 1"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Number of Pockets</label>
+                            <input
+                              value={prodPockets}
+                              onChange={(e) => setProdPockets(e.target.value)}
+                              placeholder="e.g., No Pocket, 1, 2"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Occasion</label>
+                            <input
+                              value={prodOccasion}
+                              onChange={(e) => setProdOccasion(e.target.value)}
+                              placeholder="e.g., Casual, Festive, Party"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Hemline</label>
+                            <input
+                              value={prodHemline}
+                              onChange={(e) => setProdHemline(e.target.value)}
+                              placeholder="e.g., Straight, Curved, Flared"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Brand</label>
+                            <input
+                              value={prodBrand}
+                              onChange={(e) => setProdBrand(e.target.value)}
+                              placeholder="e.g., Fashion 612"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Character</label>
+                            <input
+                              value={prodCharacter}
+                              onChange={(e) => setProdCharacter(e.target.value)}
+                              placeholder="e.g., Not Applicable"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Generic Name</label>
+                            <input
+                              value={prodGenericName}
+                              onChange={(e) => setProdGenericName(e.target.value)}
+                              placeholder="e.g., Tshirts, Kurtis, Sarees"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium mb-1">Country of Origin</label>
+                            <input
+                              value={prodOrigin}
+                              onChange={(e) => setProdOrigin(e.target.value)}
+                              placeholder="India"
+                              className="w-full border border-[#E6E2DA] bg-white px-3 py-2 text-sm"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Which Admin is uploading this product? */}
