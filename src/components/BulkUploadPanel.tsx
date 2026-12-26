@@ -492,7 +492,7 @@ export function BulkUploadPanel({
             Step 1 · Download Excel Format
           </p>
           <p className="text-xs text-[#5C564E]">
-            Includes all product highlights (Fabric, Color, Fit/Shape, Length), additional details (Neck, Sleeves, Pattern, Occasion, Hemline, Brand, Generic Name, Country of Origin), delivery dates, image columns, and private cost columns.
+            Includes all product highlights (Fabric, Color, Fit/Shape, Length), additional details (Neck, Sleeves, Pattern, Occasion, Hemline, Brand, Generic Name, Country of Origin), delivery dates, and image columns.
           </p>
           <button
             type="button"
