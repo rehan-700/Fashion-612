@@ -536,6 +536,9 @@ export function formatFriendlyError(error: unknown, fallback = 'Something went w
         authInfo?: { emailVerified?: boolean; userId?: string };
       };
       const msg = (parsed.error || '').toLowerCase();
+      if (msg.includes('exceeds the maximum allowed size') || msg.includes('maximum size')) {
+        return 'This product photo is too large for one database record. Please re-upload a smaller JPG, PNG, or WebP photo.';
+      }
       if (msg.includes('missing or insufficient permissions')) {
         if (!parsed.authInfo?.userId) {
           return 'You are not signed in. Please sign in with your admin account and try again.';
@@ -544,19 +547,19 @@ export function formatFriendlyError(error: unknown, fallback = 'Something went w
           return 'Your email is not verified yet. Please verify your email or sign in with Google to save products.';
         }
         if (parsed.path?.includes('/gallery')) {
-          return 'Product photos could not be saved. Make sure each photo is a valid JPG, PNG, or WebP (or public https:// link under 1000 characters) and re-try.';
+          return 'Product photos could not be saved. Make sure each photo is a valid JPG, PNG, or WebP (or public https:// link under 1000 characters) and retry.';
         }
         if (parsed.path?.includes('/variants')) {
           return 'Product details saved, but variant stock could not be saved. Check Stock Qty (0–1,00,000) and size/colour names.';
         }
         if (parsed.path?.startsWith('productCosts/')) {
-          return 'Private cost details could not be saved. Check Private Cost Price (₹0–₹5,00,000) and try again.';
+          return 'Optional private supplier note could not be saved.';
         }
         if (parsed.path?.startsWith('counters/')) {
           return 'Could not assign a Fashion 612 product code. Please refresh and sign in again with your admin account.';
         }
         if (parsed.path?.startsWith('products/')) {
-          return 'Could not save product. Please verify all fields are within allowed limits (Selling Price ₹1–₹5,00,000, MRP ≥ Price up to ₹10,00,000, Cost ₹0–₹5,00,000, Name/SKU/Description 2+ chars, valid photo URL) and that you are signed in as an admin.';
+          return 'Database rejected this product save. Please check the product photo (JPG/PNG/WebP or https:// link), Selling Price, MRP (≥ Price), and Name/SKU, and make sure you are signed in as an admin.';
         }
         if (parsed.path?.startsWith('categories/')) {
           return 'Could not save category. Ensure the name is 2–40 characters and you are signed in as an admin.';

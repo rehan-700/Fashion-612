@@ -959,6 +959,27 @@ export async function saveProductAdmin(
       updatedAt: serverTimestamp(),
     };
 
+    const safeSku = cleanSkuVal;
+    const safeDesc = cleanDescVal.length >= 2 ? cleanDescVal : cleanNameVal;
+    if (product.id.length > 64) {
+      throw new Error('Product ID is too long (max 64 characters).');
+    }
+    if (!/^F612-[0-9]{6,}$/.test(assignedCode)) {
+      throw new Error(`Assigned product code "${assignedCode}" is invalid.`);
+    }
+    if (safeSku.length < 2 || safeSku.length > 32) {
+      throw new Error('SKU must be 2–32 characters.');
+    }
+    if (safeDesc.length < 2 || safeDesc.length > 1500) {
+      throw new Error('Description must be 2–1500 characters.');
+    }
+    if (cleanColors.length < 1 || cleanColors.length > 12) {
+      throw new Error('At least 1 colour (max 12) is required.');
+    }
+    if (cleanSizes.length < 1 || cleanSizes.length > 20 || !cleanSizes[0]) {
+      throw new Error('At least 1 size (max 20) is required.');
+    }
+
     const approxBytes = JSON.stringify({
       ...basePayload,
       updatedAt: '0000-00-00T00:00:00Z',

@@ -526,10 +526,10 @@ test('formatFriendlyError reports exact failing collection path and auth state',
   );
   assert.match(formatFriendlyError(makePermError('products/p1/gallery/img_1', okAuth)), /photos/i);
   assert.match(formatFriendlyError(makePermError('products/p1/variants', okAuth)), /variant stock/i);
-  assert.match(formatFriendlyError(makePermError('productCosts/p1', okAuth)), /private cost/i);
+  assert.match(formatFriendlyError(makePermError('productCosts/p1', okAuth)), /supplier note/i);
   assert.match(formatFriendlyError(makePermError('counters/productCode', okAuth)), /product code/i);
   assert.match(formatFriendlyError(makePermError('categories/new-cat', okAuth)), /category/i);
-  assert.match(formatFriendlyError(makePermError('products/p1', okAuth)), /MRP ≥ Price/i);
+  assert.match(formatFriendlyError(makePermError('products/p1', okAuth)), /MRP \(≥ Price\)/i);
 });
 
 
