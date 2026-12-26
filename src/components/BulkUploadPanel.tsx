@@ -385,13 +385,7 @@ export function BulkUploadPanel({
             featured: row.featured,
             active: finalStatus === 'published',
           },
-          {
-            costPrice: row.costPrice,
-            internalNotes: row.internalNotes,
-            sourcingMethod: row.sourcingMethod,
-            meeshoProductCode: row.supplierCode,
-            supplierLink: row.supplierLink,
-          },
+          undefined,
           '',
           true,
           actorUid
@@ -721,7 +715,6 @@ export function BulkUploadPanel({
                   ['Generic Name', row.genericName],
                   ['Origin', row.countryOfOrigin],
                   ['Delivery', row.deliveryMode === 'manual' ? (row.deliveryDate || 'Manual') : (row.maxDeliveryDays ? `Max ${row.maxDeliveryDays}d (Auto)` : 'Store default')],
-                  ['Private Cost', row.costPrice ? formatINR(row.costPrice) : ''],
                 ] as Array<[string, string]>
               ).filter(([, v]) => Boolean(v));
 

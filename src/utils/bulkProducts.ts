@@ -50,7 +50,6 @@ export const BULK_TEMPLATE_COLUMNS = [
   'Image Match Key / Filenames',
   // Ownership & Strictly Private Admin-Only Fields
   'Uploaded By (partner1/partner2)',
-  'Private Cost Price (INR)',
   'Private Internal Notes',
   'Private Sourcing (own/meesho)',
   'Private Supplier Code',
@@ -305,7 +304,6 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     '',
     'EX-TS-001',
     'partner1',
-    240,
     'Example row — delete or replace before publishing',
     'own',
     '',
@@ -352,7 +350,6 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     '',
     'EX-KR-002',
     'partner1',
-    450,
     'Example row — delete or replace before publishing',
     'own',
     '',
@@ -387,7 +384,7 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     ['Step 6 (Delivery)', 'Use Max Delivery Days (1–90) + Delivery Mode "auto" for rolling daily estimates, OR set Delivery Mode "manual" with Delivery Date (YYYY-MM-DD).'],
     ['Step 7 (Adding Photos)', 'Three easy ways: (A) Paste public https:// image links into Image URLs (comma separated — no limit), OR (B) Leave URLs blank and Bulk Upload photos inside Admin — name files starting with SKU or Image Match Key, and optionally include the colour name (e.g. TS-001_red_1.jpg, TS-001_black_1.jpg) to auto-tag colour galleries, OR (C) Add photos manually on each row in the preview table before clicking Import.'],
     ['Step 8 (New Categories)', 'If you type a brand-new Category name in Excel, it is automatically created in Admin → Categories without a photo. Upload its category image manually anytime in Admin → Categories.'],
-    ['Step 9 (Privacy)', 'Columns starting with "Private" (Cost Price, Internal Notes, Sourcing, Supplier Code/Link) are saved strictly in Admin-Only records and NEVER shown to customers.'],
+    ['Step 9 (Privacy)', 'Columns starting with "Private" (Internal Notes, Sourcing, Supplier Code/Link) are optional admin-only notes and are NEVER shown to customers.'],
     ['Step 10 (Safety)', 'Status defaults to "draft" so you can review everything before publishing. Every imported product automatically receives its own permanent Fashion 612 Product Code (F612-XXXXXX).'],
   ];
   const guideSheet = XLSX.utils.aoa_to_sheet(instructionsRows);
@@ -631,9 +628,6 @@ export function validateBulkRow(
   }
   if (!Number.isFinite(row.stock) || row.stock < 0 || row.stock > 100000) {
     errors.push('Stock Qty must be 0–1,00,000.');
-  }
-  if (!Number.isFinite(row.costPrice) || row.costPrice < 0 || row.costPrice > 500000) {
-    errors.push('Private Cost Price must be ₹0–₹5,00,000.');
   }
   if (row.deliveryMode === 'manual' && row.deliveryDate && !isValidIsoDate(row.deliveryDate)) {
     errors.push('Delivery Date must be YYYY-MM-DD.');

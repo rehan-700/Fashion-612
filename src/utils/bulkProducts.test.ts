@@ -40,13 +40,31 @@ test('buildBulkTemplateWorkbook creates Products, Instructions, and Categories s
   assert.equal(first.character, 'Not Applicable');
   assert.equal(first.genericName, 'Tshirts');
   assert.equal(first.countryOfOrigin, 'India');
-  assert.equal(first.costPrice, 240);
   assert.equal(first.maxDeliveryDays, 5);
   assert.equal(first.deliveryMode, 'auto');
 
-  // Verify every declared template column is present
+  // Verify every declared template column is present and Private Cost Price is removed
   const sheetAoa = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets.Products, { header: 1 });
   assert.equal((sheetAoa[0] || []).length, BULK_TEMPLATE_COLUMNS.length);
+  assert.equal((sheetAoa[0] || []).includes('Private Cost Price (INR)'), false);
+});
+
+test('legacy Excel sheets containing Private Cost Price (INR) still import with zero errors', () => {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Product Name *', 'Category *', 'Selling Price (INR) *', 'MRP (INR)', 'SKU', 'Private Cost Price (INR)', 'Image URLs (comma separated)'],
+    ['Classic Tee', 'Menswear', '325', '325', 'F612-MW-101', '265', 'https://example.com/tee.jpg'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsed = parseBulkSpreadsheet(buf);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.unmappedHeaders.length, 0);
+  assert.equal(parsed.rows.length, 1);
+  const val = validateBulkRow(parsed.rows[0], ['Menswear']);
+  assert.equal(val.errors.length, 0);
+  assert.equal(val.hasValidImage, true);
 });
 
 test('parseBulkSpreadsheet supports flexible headers, Indian dates, blank row skipping, and validation', () => {

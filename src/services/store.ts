@@ -772,9 +772,9 @@ export interface ProductPrivatePayload {
 
 export async function saveProductAdmin(
   product: Omit<Product, 'createdAt' | 'updatedAt'>,
-  privateData: number | ProductPrivatePayload,
-  internalNotesLegacy: string,
-  isNew: boolean,
+  privateData?: number | ProductPrivatePayload | null,
+  internalNotesLegacy = '',
+  isNew = false,
   actorUid = 'admin'
 ): Promise<{ productCode: string }> {
   const path = `products/${product.id}`;
@@ -830,124 +830,181 @@ export async function saveProductAdmin(
     : normalizedVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
   const aggregateReserved = normalizedVariants.reduce((sum, v) => sum + v.reservedStock, 0);
 
-  const priv: ProductPrivatePayload =
-    typeof privateData === 'number'
-      ? { costPrice: privateData, internalNotes: internalNotesLegacy, sourcingMethod: 'own' }
-      : privateData;
+  const cleanNameVal = (product.name || '').trim().slice(0, 120);
+  const cleanDescVal = (product.description || '').trim().slice(0, 1500);
+  const cleanCatVal = (product.category || '').trim().slice(0, 40);
+  const cleanPriceVal = Math.round(Number(product.price));
+  const cleanMrpVal = Math.round(Number(cleanMrp));
+
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(product.id)) {
+    throw new Error('Product ID contains invalid characters.');
+  }
+  if (cleanNameVal.length < 2) {
+    throw new Error('Product Name must be at least 2 characters.');
+  }
+  if (cleanCatVal.length < 2) {
+    throw new Error('Category must be at least 2 characters.');
+  }
+  if (!Number.isFinite(cleanPriceVal) || cleanPriceVal < 1 || cleanPriceVal > 500000) {
+    throw new Error('Selling Price must be between ₹1 and ₹5,00,000.');
+  }
+  if (!Number.isFinite(cleanMrpVal) || cleanMrpVal < cleanPriceVal || cleanMrpVal > 1000000) {
+    throw new Error('MRP must be at least Selling Price and up to ₹10,00,000.');
+  }
+  if (!Number.isFinite(aggregateAvailable) || aggregateAvailable < 0 || aggregateAvailable > 100000) {
+    throw new Error('Stock Qty must be between 0 and 1,00,000.');
+  }
 
   let failPath = path;
+  let assignedCode = product.productCode || '';
+
   try {
-    let assignedCode = product.productCode || '';
+    const prodRef = doc(db, 'products', product.id);
+    const existingSnap = await getDoc(prodRef);
 
-    await runTransaction(db, async (tx) => {
-      failPath = path;
-      const prodRef = doc(db, 'products', product.id);
-      const existingSnap = await tx.get(prodRef);
-
-      if (existingSnap.exists() && existingSnap.data()?.productCode) {
-        // Permanent immutable code: NEVER change once minted
-        assignedCode = String(existingSnap.data().productCode);
-      } else {
-        failPath = 'counters/productCode';
+    if (existingSnap.exists() && existingSnap.data()?.productCode) {
+      // Permanent immutable code: NEVER change once minted
+      assignedCode = String(existingSnap.data().productCode);
+    } else {
+      failPath = 'counters/productCode';
+      await runTransaction(db, async (tx) => {
         const counterRef = doc(db, 'counters', 'productCode');
         const counterSnap = await tx.get(counterRef);
         const currentSeq = counterSnap.exists()
           ? Number(counterSnap.data()?.nextSeq || 0)
           : 5; // reserve 1-5 for starter items
-        const nextSeq = currentSeq + 1;
+        const nextSeq = (Number.isFinite(currentSeq) && currentSeq >= 0 ? currentSeq : 5) + 1;
         assignedCode = formatProductCode(nextSeq);
         tx.set(counterRef, { nextSeq, updatedAt: serverTimestamp() });
-      }
+      });
+    }
 
-      const resolvedStatus: ProductStatus =
-        product.archived
-          ? 'hidden'
-          : product.status === 'draft' || product.status === 'published' || product.status === 'hidden'
-          ? product.status
-          : product.active
-          ? 'published'
-          : 'draft';
-      const isLive = resolvedStatus === 'published' && !product.archived;
-      const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
-      const cleanNameVal = product.name.trim().slice(0, 120);
-      const cleanDescVal = (product.description || '').trim().slice(0, 1500);
+    const cleanSkuVal = (product.sku || assignedCode).trim().slice(0, 32);
+    if (cleanSkuVal.length < 2) {
+      throw new Error('SKU must be at least 2 characters.');
+    }
 
-      failPath = path;
-      const basePayload: Record<string, unknown> = {
-        id: product.id,
-        slug: computedSlug.slice(0, 80),
-        productCode: assignedCode,
-        sku: (product.sku || assignedCode).trim().slice(0, 32),
-        name: cleanNameVal,
-        category: product.category,
-        description: cleanDescVal.length >= 2 ? cleanDescVal : cleanNameVal,
-        fabric: (product.fabric || '').trim().slice(0, 120),
-        care: (product.care || '').trim().slice(0, 200),
-        sizeChart: (product.sizeChart || '').trim().slice(0, 1500),
-        packContents: (product.packContents || '').trim().slice(0, 200),
-        dispatchTime: (product.dispatchTime || '').trim().slice(0, 120),
-        maxDeliveryDays: Math.max(
-          0,
-          Math.min(90, Math.round(Number(product.maxDeliveryDays) || 0))
-        ),
-        deliveryMode: product.deliveryMode === 'manual' ? 'manual' : 'auto',
-        deliveryDate: isValidIsoDate(product.deliveryDate) ? product.deliveryDate : '',
-        returnPolicy: (product.returnPolicy || '').trim().slice(0, 300),
-        fitShape: (product.fitShape || '').trim().slice(0, 80),
-        length: (product.length || '').trim().slice(0, 80),
-        neck: (product.neck || '').trim().slice(0, 80),
-        sleeveLength: (product.sleeveLength || '').trim().slice(0, 80),
-        sleeveStyling: (product.sleeveStyling || '').trim().slice(0, 80),
-        pattern: (product.pattern || '').trim().slice(0, 80),
-        printOrPatternType: (product.printOrPatternType || '').trim().slice(0, 80),
-        netQuantity: (product.netQuantity || '').trim().slice(0, 40),
-        numberOfPockets: (product.numberOfPockets || '').trim().slice(0, 40),
-        occasion: (product.occasion || '').trim().slice(0, 80),
-        hemline: (product.hemline || '').trim().slice(0, 80),
-        brand: (product.brand || '').trim().slice(0, 80),
-        character: (product.character || '').trim().slice(0, 80),
-        genericName: (product.genericName || '').trim().slice(0, 80),
-        countryOfOrigin: (product.countryOfOrigin || '').trim().slice(0, 80),
-        color: cleanColors[0] || '',
-        colors: cleanColors,
-        badge: (product.badge || '').trim().slice(0, 32),
-        price: Math.max(1, Math.round(Number(product.price))),
-        mrp: Math.max(1, Math.round(Number(cleanMrp))),
-        stock: aggregateAvailable,
-        reservedStockTotal: aggregateReserved,
-        sizes: cleanSizes,
-        variants: normalizedVariants,
-        manualOutOfStock: Boolean(product.manualOutOfStock),
-        archived: Boolean(product.archived),
-        status: resolvedStatus,
-        imageUrl: safeImg,
-        imageUrls: validGallery,
-        uploadedByAdminId,
-        uploadedByName: (
-          product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')
-        )
-          .trim()
-          .slice(0, 80),
-        uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
-        featured: Boolean(product.featured),
-        active: isLive,
-        ratingAvg: Number(product.ratingAvg ?? 0),
-        ratingCount: Number(product.ratingCount ?? 0),
-        updatedAt: serverTimestamp(),
-      };
+    const resolvedStatus: ProductStatus =
+      product.archived
+        ? 'hidden'
+        : product.status === 'draft' || product.status === 'published' || product.status === 'hidden'
+        ? product.status
+        : product.active
+        ? 'published'
+        : 'draft';
+    const isLive = resolvedStatus === 'published' && !product.archived;
+    const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
 
-      if (existingSnap.exists() && !isNew) {
-        tx.update(prodRef, basePayload);
-      } else {
-        tx.set(prodRef, { ...basePayload, createdAt: serverTimestamp() });
-      }
+    failPath = path;
+    const basePayload: Record<string, unknown> = {
+      id: product.id,
+      slug: computedSlug.slice(0, 80),
+      productCode: assignedCode,
+      sku: cleanSkuVal,
+      name: cleanNameVal,
+      category: cleanCatVal,
+      description: cleanDescVal.length >= 2 ? cleanDescVal : cleanNameVal,
+      fabric: (product.fabric || '').trim().slice(0, 120),
+      care: (product.care || '').trim().slice(0, 200),
+      sizeChart: (product.sizeChart || '').trim().slice(0, 1500),
+      packContents: (product.packContents || '').trim().slice(0, 200),
+      dispatchTime: (product.dispatchTime || '').trim().slice(0, 120),
+      maxDeliveryDays: Math.max(
+        0,
+        Math.min(90, Math.round(Number(product.maxDeliveryDays) || 0))
+      ),
+      deliveryMode: product.deliveryMode === 'manual' ? 'manual' : 'auto',
+      deliveryDate: isValidIsoDate(product.deliveryDate) ? product.deliveryDate : '',
+      returnPolicy: (product.returnPolicy || '').trim().slice(0, 300),
+      fitShape: (product.fitShape || '').trim().slice(0, 80),
+      length: (product.length || '').trim().slice(0, 80),
+      neck: (product.neck || '').trim().slice(0, 80),
+      sleeveLength: (product.sleeveLength || '').trim().slice(0, 80),
+      sleeveStyling: (product.sleeveStyling || '').trim().slice(0, 80),
+      pattern: (product.pattern || '').trim().slice(0, 80),
+      printOrPatternType: (product.printOrPatternType || '').trim().slice(0, 80),
+      netQuantity: (product.netQuantity || '').trim().slice(0, 40),
+      numberOfPockets: (product.numberOfPockets || '').trim().slice(0, 40),
+      occasion: (product.occasion || '').trim().slice(0, 80),
+      hemline: (product.hemline || '').trim().slice(0, 80),
+      brand: (product.brand || '').trim().slice(0, 80),
+      character: (product.character || '').trim().slice(0, 80),
+      genericName: (product.genericName || '').trim().slice(0, 80),
+      countryOfOrigin: (product.countryOfOrigin || '').trim().slice(0, 80),
+      color: cleanColors[0] || '',
+      colors: cleanColors,
+      badge: (product.badge || '').trim().slice(0, 32),
+      price: cleanPriceVal,
+      mrp: cleanMrpVal,
+      stock: aggregateAvailable,
+      reservedStockTotal: aggregateReserved,
+      sizes: cleanSizes,
+      variants: normalizedVariants,
+      manualOutOfStock: Boolean(product.manualOutOfStock),
+      archived: Boolean(product.archived),
+      status: resolvedStatus,
+      imageUrl: safeImg,
+      imageUrls: validGallery,
+      uploadedByAdminId,
+      uploadedByName: (
+        product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')
+      )
+        .trim()
+        .slice(0, 80),
+      uploadedByPhone: (product.uploadedByPhone || '').trim().slice(0, 20),
+      featured: Boolean(product.featured),
+      active: isLive,
+      ratingAvg: Math.max(0, Math.min(5, Number(product.ratingAvg ?? 0) || 0)),
+      ratingCount: Math.max(0, Math.round(Number(product.ratingCount ?? 0) || 0)),
+      updatedAt: serverTimestamp(),
+    };
 
-      // Sync private record strictly to /productCosts/{productId} (NEVER on /products!)
-      failPath = `productCosts/${product.id}`;
+    const approxBytes = JSON.stringify({
+      ...basePayload,
+      updatedAt: '0000-00-00T00:00:00Z',
+    }).length;
+    if (approxBytes > 950_000) {
+      throw new Error('Selected product cover photo is too large. Please upload a smaller JPG/PNG/WebP image.');
+    }
+
+    if (existingSnap.exists()) {
+      await updateDoc(prodRef, basePayload);
+    } else {
+      await setDoc(prodRef, { ...basePayload, createdAt: serverTimestamp() });
+    }
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.trim().startsWith('{') &&
+      !/missing or insufficient permissions/i.test(error.message)
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, failPath);
+  }
+
+  // Optional admin-only supplier metadata (NEVER blocks saving the product and NEVER requires Private Cost)
+  const priv: ProductPrivatePayload | null =
+    privateData == null
+      ? null
+      : typeof privateData === 'number'
+      ? { costPrice: privateData, internalNotes: internalNotesLegacy, sourcingMethod: 'own' }
+      : privateData;
+  const hasSupplierMeta =
+    priv &&
+    Boolean(
+      (priv.supplierLink || '').trim() ||
+        (priv.meeshoProductCode || '').trim() ||
+        (priv.supplierNotes || '').trim() ||
+        (priv.internalNotes || '').trim() ||
+        priv.sourcingMethod === 'meesho'
+    );
+  if (priv && hasSupplierMeta) {
+    try {
       const costRef = doc(db, 'productCosts', product.id);
       const costPayload: Record<string, unknown> = {
         productId: product.id,
-        costPrice: Math.max(0, Math.round(Number(priv.costPrice) || 0)),
+        costPrice: 0,
         internalNotes: (priv.internalNotes || '').trim().slice(0, 500),
         sourcingMethod: priv.sourcingMethod === 'meesho' ? 'meesho' : 'own',
         updatedAt: serverTimestamp(),
@@ -961,10 +1018,14 @@ export async function saveProductAdmin(
       if (priv.supplierNotes !== undefined) {
         costPayload.supplierNotes = priv.supplierNotes.trim().slice(0, 500);
       }
-      tx.set(costRef, costPayload);
-    });
+      await setDoc(costRef, costPayload);
+    } catch {
+      // Non-blocking: optional private notes/links never fail product creation or import
+    }
+  }
 
-    // Write variant subcollection documents & initial inventory logs in batch
+  // Write variant subcollection documents & initial inventory logs in their own isolated batch
+  try {
     failPath = `products/${product.id}/variants`;
     const batch = writeBatch(db);
     for (const v of normalizedVariants) {
@@ -980,12 +1041,11 @@ export async function saveProductAdmin(
         updatedAt: serverTimestamp(),
       });
       if (isNew) {
-        failPath = `products/${product.id}/variants-and-logs`;
         const logRef = doc(db, 'inventoryLogs', makeLogId('init'));
         batch.set(logRef, {
           productId: product.id,
           productCode: assignedCode,
-          productName: product.name.trim().slice(0, 120),
+          productName: cleanNameVal,
           variantId: v.variantId,
           size: v.size,
           color: v.color,
@@ -1003,11 +1063,11 @@ export async function saveProductAdmin(
       }
     }
     await batch.commit();
-
-    return { productCode: assignedCode };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, failPath);
   }
+
+  return { productCode: assignedCode };
 }
 
 export async function adjustVariantStockAdmin(params: {

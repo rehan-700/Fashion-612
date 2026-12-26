@@ -285,7 +285,6 @@ export function AdminView({
   const [prodColorsText, setProdColorsText] = useState('');
   const [prodPrice, setProdPrice] = useState('1499');
   const [prodMrp, setProdMrp] = useState('2499');
-  const [prodCost, setProdCost] = useState('900');
   const [prodNotes, setProdNotes] = useState('');
   const [prodMeeshoCode, setProdMeeshoCode] = useState('');
   const [prodSupplierLink, setProdSupplierLink] = useState('');
@@ -697,7 +696,6 @@ export function AdminView({
     setProdColorsText('');
     setProdPrice('1499');
     setProdMrp('2499');
-    setProdCost('900');
     setProdNotes('');
     setProdMeeshoCode('');
     setProdSupplierLink('');
@@ -782,7 +780,6 @@ export function AdminView({
     setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
     setProdPrice(String(p.price));
     setProdMrp(String(p.mrp));
-    setProdCost(String(c?.costPrice ?? Math.round(p.price * 0.6)));
     setProdNotes(c?.internalNotes || '');
     setProdMeeshoCode(c?.meeshoProductCode || '');
     setProdSupplierLink(c?.supplierLink || '');
@@ -882,7 +879,6 @@ export function AdminView({
     const cleanDesc = prodDesc.trim();
     const priceNum = Math.round(Number(prodPrice));
     const mrpNum = Math.round(Number(prodMrp) || priceNum);
-    const costNum = Math.round(Number(prodCost) || 0);
     const stockNum = Math.round(Number(prodStock) || 0);
 
     if (cleanName.length < 2 || cleanName.length > 120) {
@@ -903,10 +899,6 @@ export function AdminView({
     }
     if (!Number.isFinite(mrpNum) || mrpNum < priceNum || mrpNum > 1000000) {
       setProdSaveError('MRP must be at least the Selling Price and no more than ₹10,00,000.');
-      return;
-    }
-    if (!Number.isFinite(costNum) || costNum < 0 || costNum > 500000) {
-      setProdSaveError('Private Cost Price must be between ₹0 and ₹5,00,000.');
       return;
     }
     if (!Number.isFinite(stockNum) || stockNum < 0 || stockNum > 100000) {
@@ -995,7 +987,7 @@ export function AdminView({
           active: prodStatus === 'published' && !prodArchived,
         },
         {
-          costPrice: costNum,
+          costPrice: 0,
           internalNotes: prodNotes,
           meeshoProductCode: prodMeeshoCode.trim(),
           supplierLink: prodSupplierLink.trim(),
@@ -1573,8 +1565,6 @@ export function AdminView({
     setCustomSizeInput('');
   };
 
-  const previewMargin = (Number(prodPrice) || 0) - (Number(prodCost) || 0);
-
   return (
     <div className="min-h-screen bg-[#FAF9F6] flex flex-col lg:flex-row">
       {/* Black Partner Sidebar / Mobile Header */}
@@ -2104,36 +2094,13 @@ export function AdminView({
                       </div>
                     </div>
 
-                    {/* Private Partner Cost, Margin & Meesho Supplier Reference */}
+                    {/* Private Partner Sourcing Reference */}
                     <div className="bg-[#F3F1EC] border border-[#DCD6CC] p-4 space-y-3 tabular-nums">
                       <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111111]">
                         <Lock className="w-3.5 h-3.5 text-[#A68232]" />
-                        <span>Private Admin-Only Sourcing &amp; Cost Details (NEVER visible to customers)</span>
+                        <span>Optional Private Admin-Only Sourcing Notes (NEVER visible to customers)</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div>
-                          <label className="block text-xs font-semibold mb-1">
-                            Private Cost Price (₹)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={500000}
-                            value={prodCost}
-                            onChange={(e) => setProdCost(e.target.value)}
-                            className="w-full bg-white border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
-                          />
-                        </div>
-                        <div className="flex flex-col justify-end">
-                          <span className="text-xs text-[#5C564E]">Profit per unit</span>
-                          <span
-                            className={`text-lg font-semibold ${
-                              previewMargin >= 0 ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
-                            }`}
-                          >
-                            {formatINR(previewMargin)}
-                          </span>
-                        </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold mb-1">
                             Supplier / Source Link (Private)
@@ -3044,8 +3011,6 @@ export function AdminView({
                         <th className="py-3 px-3 font-medium">Admin Owner</th>
                         <th className="py-3 px-3 font-medium">Photos</th>
                         <th className="py-3 px-3 font-medium">Price</th>
-                        <th className="py-3 px-3 font-medium">Private Cost</th>
-                        <th className="py-3 px-3 font-medium">Margin</th>
                         <th className="py-3 px-3 font-medium">Stock</th>
                         <th className="py-3 px-3 font-medium">Status</th>
                         <th className="py-3 px-4 text-right font-medium">Actions</th>
@@ -3054,7 +3019,7 @@ export function AdminView({
                     <tbody className="divide-y divide-[#E6E2DA]">
                       {filteredProducts.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="py-8 text-center text-[#5C564E]">
+                          <td colSpan={7} className="py-8 text-center text-[#5C564E]">
                             {products.length === 0
                               ? 'No products in database yet. Click "Seed 5 Starter Items" or "Add Product".'
                               : 'No products match this admin filter.'}
@@ -3062,8 +3027,6 @@ export function AdminView({
                         </tr>
                       ) : (
                         filteredProducts.map((p) => {
-                          const c = costs[p.id]?.costPrice ?? 0;
-                          const m = p.price - c;
                           const st = getProductStatus(p);
                           const isTest = isLegacyTestProduct(p);
                           const photoCount =
@@ -3166,8 +3129,6 @@ export function AdminView({
                               </td>
                               <td className="py-3 px-3">{photoCount}</td>
                               <td className="py-3 px-3 font-medium">{formatINR(p.price)}</td>
-                              <td className="py-3 px-3 text-[#5C564E]">{formatINR(c)}</td>
-                              <td className="py-3 px-3 font-semibold text-[#2D6A4F]">{formatINR(m)}</td>
                               <td className="py-3 px-3">
                                 <span className={p.stock <= 0 || p.manualOutOfStock ? 'text-[#9E2A2B] font-semibold' : ''}>
                                   {p.stock}
