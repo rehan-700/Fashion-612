@@ -36,7 +36,7 @@ service cloud.firestore {
     }
 
     function isPrimaryAdmin() {
-      return isVerified() && request.auth.token.email == 'khanrehanmd.123@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'khanrehanmd.123@gmail.com';
     }
 
     function isAdmin() {

@@ -572,7 +572,7 @@ export function formatFriendlyError(error: unknown, fallback = 'Something went w
     }
   }
 
-  return trimmed.slice(0, 260);
+  return trimmed.slice(0, 420);
 }
 
 export const MAX_PRODUCT_SIZES = 20;

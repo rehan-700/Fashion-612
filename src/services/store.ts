@@ -856,17 +856,23 @@ export async function saveProductAdmin(
   }
 
   let failPath = path;
+  let failStep = 'init';
   let assignedCode = product.productCode || '';
+  let existingExists = false;
+  let diagInfo = '';
 
   try {
+    failStep = 'getDoc';
     const prodRef = doc(db, 'products', product.id);
     const existingSnap = await getDoc(prodRef);
+    existingExists = existingSnap.exists();
 
     if (existingSnap.exists() && existingSnap.data()?.productCode) {
       // Permanent immutable code: NEVER change once minted
       assignedCode = String(existingSnap.data().productCode);
     } else {
       failPath = 'counters/productCode';
+      failStep = 'counter';
       await runTransaction(db, async (tx) => {
         const counterRef = doc(db, 'counters', 'productCode');
         const counterSnap = await tx.get(counterRef);
@@ -894,8 +900,10 @@ export async function saveProductAdmin(
         : 'draft';
     const isLive = resolvedStatus === 'published' && !product.archived;
     const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
+    const shouldOmitDupBase64 = safeImg.startsWith('data:image/') && validGallery.length === 1;
 
     failPath = path;
+    failStep = existingExists ? 'updateDoc' : 'setDoc';
     const basePayload: Record<string, unknown> = {
       id: product.id,
       slug: computedSlug.slice(0, 80),
@@ -944,7 +952,7 @@ export async function saveProductAdmin(
       archived: Boolean(product.archived),
       status: resolvedStatus,
       imageUrl: safeImg,
-      imageUrls: validGallery,
+      ...(shouldOmitDupBase64 ? {} : { imageUrls: validGallery }),
       uploadedByAdminId,
       uploadedByName: (
         product.uploadedByName || (uploadedByAdminId === 'partner2' ? 'Partner 2' : 'Partner 1')
@@ -984,11 +992,12 @@ export async function saveProductAdmin(
       ...basePayload,
       updatedAt: '0000-00-00T00:00:00Z',
     }).length;
+    diagInfo = `step=${failStep} id=${product.id} idLen=${product.id.length} code=${assignedCode} sku=${safeSku} catLen=${cleanCatVal.length} descLen=${safeDesc.length} price=${cleanPriceVal} mrp=${cleanMrpVal} stock=${aggregateAvailable} sizes=${cleanSizes.length} colors=${cleanColors.length} vars=${normalizedVariants.length} img=${safeImg.startsWith('data:') ? safeImg.slice(0, 23) : safeImg.slice(0, 10)} imgLen=${safeImg.length} dupOmit=${shouldOmitDupBase64} KB=${Math.round(approxBytes / 1024)} phoneLen=${String(basePayload.uploadedByPhone).length}`;
     if (approxBytes > 950_000) {
-      throw new Error('Selected product cover photo is too large. Please upload a smaller JPG/PNG/WebP image.');
+      throw new Error(`Selected product cover photo is too large (${Math.round(approxBytes / 1024)} KB). Please upload a smaller JPG/PNG/WebP image.`);
     }
 
-    if (existingSnap.exists()) {
+    if (existingExists) {
       await updateDoc(prodRef, basePayload);
     } else {
       await setDoc(prodRef, { ...basePayload, createdAt: serverTimestamp() });
@@ -1001,7 +1010,12 @@ export async function saveProductAdmin(
     ) {
       throw error;
     }
-    handleFirestoreError(error, OperationType.WRITE, failPath);
+    const errCode = (error as { code?: string })?.code || 'unknown';
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    console.error('saveProductAdmin failed:', { failPath, failStep, errCode, rawMsg, diagInfo });
+    throw new Error(
+      `Save failed [${errCode}] at ${failStep} (${failPath}). ${diagInfo || rawMsg.slice(0, 140)}`
+    );
   }
 
   // Optional admin-only supplier metadata (NEVER blocks saving the product and NEVER requires Private Cost)
