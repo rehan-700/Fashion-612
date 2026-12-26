@@ -398,23 +398,28 @@ export function BulkUploadPanel({
         );
 
         // Save ALL photos (unlimited, with per-colour tags) into the gallery subcollection
-        const colorsForRow = rowPhotoColors[row.rowId] || [];
-        const defaultColor = row.colors.length === 1 && row.colors[0] !== 'Standard' ? row.colors[0] : '';
-        await saveProductGalleryAdmin(
-          id,
-          row.imageUrls.map((url, idx) => ({
-            color: (colorsForRow[idx] ?? defaultColor).trim(),
-            imageUrl: url,
-            sortOrder: idx,
-          }))
-        );
+        let galleryWarning = '';
+        try {
+          const colorsForRow = rowPhotoColors[row.rowId] || [];
+          const defaultColor = row.colors.length === 1 && row.colors[0] !== 'Standard' ? row.colors[0] : '';
+          await saveProductGalleryAdmin(
+            id,
+            row.imageUrls.map((url, idx) => ({
+              color: (colorsForRow[idx] ?? defaultColor).trim(),
+              imageUrl: url,
+              sortOrder: idx,
+            }))
+          );
+        } catch (galErr) {
+          galleryWarning = ` · Photo gallery issue: ${formatFriendlyError(galErr, 'please re-upload extra photos in Edit Product.')}`;
+        }
 
         savedCount += 1;
         setRowStates((prev) => ({
           ...prev,
           [row.rowId]: {
             status: 'saved',
-            message: `Saved as ${res.productCode} (${row.imageUrls.length} photo${row.imageUrls.length === 1 ? '' : 's'})`,
+            message: `Saved as ${res.productCode} (${row.imageUrls.length} photo${row.imageUrls.length === 1 ? '' : 's'})${galleryWarning}`,
           },
         }));
       } catch (err) {
@@ -852,6 +857,9 @@ export function BulkUploadPanel({
                         />
                       </div>
                     </div>
+                    <p className="mt-1 text-[10px] text-[#7A7267]">
+                      Price = customer pays · MRP = crossed-out tag price (MRP ≥ Price)
+                    </p>
 
                     {/* Row actions */}
                     <div className="flex items-center gap-1.5 shrink-0">

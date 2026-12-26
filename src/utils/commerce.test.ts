@@ -10,6 +10,7 @@ import {
   computeProductDeliveryInfo,
   emailToInviteId,
   evaluateCouponForItems,
+  formatFriendlyError,
   formatIndianPhoneDisplay,
   formatINR,
   formatWhatsAppDigits,
@@ -503,6 +504,32 @@ test('isCouponExpired, isCouponLimitReached, and evaluateCouponForItems enforce 
   );
   assert.equal(evalMissing.valid, false);
   assert.match(evalMissing.reason || '', /specific/i);
+});
+
+test('formatFriendlyError reports exact failing collection path and auth state', () => {
+  const makePermError = (path: string, authInfo: { userId?: string; emailVerified?: boolean }) =>
+    new Error(
+      JSON.stringify({
+        error: 'Missing or insufficient permissions.',
+        operationType: 'write',
+        path,
+        authInfo,
+      })
+    );
+
+  const okAuth = { userId: 'u1', emailVerified: true };
+
+  assert.match(formatFriendlyError(makePermError('products/p1', {})), /not signed in/i);
+  assert.match(
+    formatFriendlyError(makePermError('products/p1', { userId: 'u1', emailVerified: false })),
+    /not verified/i
+  );
+  assert.match(formatFriendlyError(makePermError('products/p1/gallery/img_1', okAuth)), /photos/i);
+  assert.match(formatFriendlyError(makePermError('products/p1/variants', okAuth)), /variant stock/i);
+  assert.match(formatFriendlyError(makePermError('productCosts/p1', okAuth)), /private cost/i);
+  assert.match(formatFriendlyError(makePermError('counters/productCode', okAuth)), /product code/i);
+  assert.match(formatFriendlyError(makePermError('categories/new-cat', okAuth)), /category/i);
+  assert.match(formatFriendlyError(makePermError('products/p1', okAuth)), /MRP ≥ Price/i);
 });
 
 

@@ -576,7 +576,10 @@ export async function saveProductGalleryAdmin(
           ? item.id
           : `img_${idx}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       color: (item.color || '').trim().slice(0, 60),
-      imageUrl: (item.imageUrl || '').trim(),
+      imageUrl: (item.imageUrl || '')
+        .trim()
+        .replace(/^HTTPS:\/\//, 'https://')
+        .replace(/^HTTP:\/\//, 'http://'),
       sortOrder: typeof item.sortOrder === 'number' ? Math.max(0, Math.min(10000, Math.round(item.sortOrder))) : idx,
     }))
     .filter((item) => isSafeImageUrl(item.imageUrl));
@@ -781,7 +784,12 @@ export async function saveProductAdmin(
       ? product.imageUrls
       : [product.imageUrl];
   const validGallery = rawGallery
-    .map((u) => (u || '').trim())
+    .map((u) =>
+      (u || '')
+        .trim()
+        .replace(/^HTTPS:\/\//, 'https://')
+        .replace(/^HTTP:\/\//, 'http://')
+    )
     .filter((u) => isSafeImageUrl(u))
     .slice(0, 7);
   if (validGallery.length < 1) {
@@ -827,10 +835,12 @@ export async function saveProductAdmin(
       ? { costPrice: privateData, internalNotes: internalNotesLegacy, sourcingMethod: 'own' }
       : privateData;
 
+  let failPath = path;
   try {
     let assignedCode = product.productCode || '';
 
     await runTransaction(db, async (tx) => {
+      failPath = path;
       const prodRef = doc(db, 'products', product.id);
       const existingSnap = await tx.get(prodRef);
 
@@ -838,6 +848,7 @@ export async function saveProductAdmin(
         // Permanent immutable code: NEVER change once minted
         assignedCode = String(existingSnap.data().productCode);
       } else {
+        failPath = 'counters/productCode';
         const counterRef = doc(db, 'counters', 'productCode');
         const counterSnap = await tx.get(counterRef);
         const currentSeq = counterSnap.exists()
@@ -858,15 +869,18 @@ export async function saveProductAdmin(
           : 'draft';
       const isLive = resolvedStatus === 'published' && !product.archived;
       const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
+      const cleanNameVal = product.name.trim().slice(0, 120);
+      const cleanDescVal = (product.description || '').trim().slice(0, 1500);
 
+      failPath = path;
       const basePayload: Record<string, unknown> = {
         id: product.id,
         slug: computedSlug.slice(0, 80),
         productCode: assignedCode,
         sku: (product.sku || assignedCode).trim().slice(0, 32),
-        name: product.name.trim().slice(0, 120),
+        name: cleanNameVal,
         category: product.category,
-        description: (product.description || '').trim().slice(0, 1500) || product.name.trim().slice(0, 120),
+        description: cleanDescVal.length >= 2 ? cleanDescVal : cleanNameVal,
         fabric: (product.fabric || '').trim().slice(0, 120),
         care: (product.care || '').trim().slice(0, 200),
         sizeChart: (product.sizeChart || '').trim().slice(0, 1500),
@@ -929,6 +943,7 @@ export async function saveProductAdmin(
       }
 
       // Sync private record strictly to /productCosts/{productId} (NEVER on /products!)
+      failPath = `productCosts/${product.id}`;
       const costRef = doc(db, 'productCosts', product.id);
       const costPayload: Record<string, unknown> = {
         productId: product.id,
@@ -950,6 +965,7 @@ export async function saveProductAdmin(
     });
 
     // Write variant subcollection documents & initial inventory logs in batch
+    failPath = `products/${product.id}/variants`;
     const batch = writeBatch(db);
     for (const v of normalizedVariants) {
       const vRef = doc(db, 'products', product.id, 'variants', v.variantId);
@@ -964,6 +980,7 @@ export async function saveProductAdmin(
         updatedAt: serverTimestamp(),
       });
       if (isNew) {
+        failPath = `products/${product.id}/variants-and-logs`;
         const logRef = doc(db, 'inventoryLogs', makeLogId('init'));
         batch.set(logRef, {
           productId: product.id,
@@ -989,7 +1006,7 @@ export async function saveProductAdmin(
 
     return { productCode: assignedCode };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, failPath);
   }
 }
 
