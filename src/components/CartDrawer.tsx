@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { INDIAN_STATES } from '../constants';
 import {
@@ -74,7 +74,7 @@ interface CartDrawerProps {
   onViewOrders: () => void;
 }
 
-type DrawerStep = 'bag' | 'checkout' | 'confirmed';
+type DrawerStep = 'bag' | 'checkout' | 'review' | 'confirmed';
 
 export function CartDrawer({
   open,
@@ -126,6 +126,11 @@ export function CartDrawer({
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
 
   const activeItems = directItem ? [directItem] : items;
+  const directKey = directItem
+    ? `direct:${directItem.productId}:${directItem.size}:${directItem.color || ''}`
+    : 'bag';
+  const prevTargetRef = useRef<string>(directKey);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const stockIssues = products.length > 0 ? validateCartAgainstStock(activeItems, products) : [];
   void getRazorpayGatewayStatus;
   const codEnabled = storeConfig.codEnabled !== false;
@@ -134,6 +139,12 @@ export function CartDrawer({
     if (open) {
       setFormError('');
       setAuthError('');
+      if (prevTargetRef.current !== directKey) {
+        prevTargetRef.current = directKey;
+        setAppliedCoupon(null);
+        setCouponInput('');
+        setCouponMsg(null);
+      }
       if (directItem) {
         setStep('checkout');
       } else if (step === 'confirmed' && items.length > 0) {
@@ -144,7 +155,13 @@ export function CartDrawer({
     }
     // Intentionally reset step when drawer opens or direct buy target changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, directItem, initialStep]);
+  }, [open, directKey, initialStep]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [step]);
 
   useEffect(() => {
     if (user) {
@@ -194,8 +211,8 @@ export function CartDrawer({
     storeConfig.freeShippingThreshold
   );
 
-  const handleApplyCoupon = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleApplyCoupon = async (e?: React.FormEvent | React.MouseEvent) => {
+    if (e) e.preventDefault();
     const code = couponInput.trim().toUpperCase();
     if (!code) return;
     setCheckingCoupon(true);
@@ -212,7 +229,7 @@ export function CartDrawer({
         setAppliedCoupon(null);
         setCouponMsg({
           kind: 'err',
-          text: check.reason || 'This coupon cannot be applied to your bag.',
+          text: check.reason || 'This coupon cannot be applied to your order.',
         });
       } else {
         setAppliedCoupon(found);
@@ -232,51 +249,68 @@ export function CartDrawer({
     }
   };
 
-  const couponEval = appliedCoupon ? evaluateCouponForItems(activeItems, appliedCoupon) : null;
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setCouponInput('');
+    setCouponMsg(null);
+  };
 
-  const handlePlaceOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (placing) return;
-    setFormError('');
+  const couponEval = appliedCoupon ? evaluateCouponForItems(activeItems, appliedCoupon) : null;
+  const totalSavings = totals.savingsFromMrp + totals.discount;
+
+  const validateCheckoutForm = (): string | null => {
     if (user && isAdmin) {
-      setFormError('Admin emails can only be used in the Partner Admin panel, not for customer orders.');
-      return;
+      return 'Admin emails can only be used in the Partner Admin panel, not for customer orders.';
     }
     if (!codEnabled) {
-      setFormError('Cash on Delivery is currently paused. Please check back soon.');
-      return;
+      return 'Cash on Delivery is currently paused. Please check back soon.';
     }
     if (stockIssues.length > 0) {
-      setFormError(stockIssues[0].message);
-      return;
+      return stockIssues[0].message;
     }
     const combinedAddress = [houseBuilding.trim(), streetLocality.trim()].filter(Boolean).join(', ');
     if (fullName.trim().length < 2) {
-      setFormError('Please enter your full name.');
-      return;
+      return 'Please enter your full name.';
     }
     if (!isValidIndianPhone(phone)) {
-      setFormError('Please enter a valid 10-digit Indian mobile number.');
-      return;
+      return 'Please enter a valid 10-digit Indian mobile number.';
     }
     if (combinedAddress.length < 6) {
-      setFormError('Please enter your house/building and street/locality details.');
-      return;
+      return 'Please enter your house/building and street/locality details.';
     }
     if (city.trim().length < 2) {
-      setFormError('Please enter your city.');
-      return;
+      return 'Please enter your city.';
     }
     if (!isValidIndianPincode(pincode)) {
-      setFormError('Please enter a valid 6-digit Indian PIN code.');
-      return;
+      return 'Please enter a valid 6-digit Indian PIN code.';
     }
     if (!profile?.termsAccepted && !termsAccepted) {
-      setFormError(
-        'Please tick the privacy terms checkbox confirming your delivery details are correct.'
-      );
+      return 'Please tick the privacy terms checkbox confirming your delivery details are correct.';
+    }
+    return null;
+  };
+
+  const handleProceedToReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateCheckoutForm();
+    if (err) {
+      setFormError(err);
       return;
     }
+    setFormError('');
+    setStep('review');
+  };
+
+  const handlePlaceOrder = async () => {
+    if (placing) return;
+    const err = validateCheckoutForm();
+    if (err) {
+      setFormError(err);
+      setStep('checkout');
+      return;
+    }
+    setFormError('');
+    const combinedAddress = [houseBuilding.trim(), streetLocality.trim()].filter(Boolean).join(', ');
 
     const isGuest = !user || !user.emailVerified;
     setPlacing(true);
@@ -428,6 +462,113 @@ export function CartDrawer({
     }
   };
 
+  const couponControl = (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <div className="relative flex-1">
+          <Tag className="w-3.5 h-3.5 text-[#5C564E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={couponInput}
+            onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleApplyCoupon();
+              }
+            }}
+            placeholder="Enter coupon code"
+            aria-label="Coupon code"
+            className="w-full pl-8 pr-3 py-2 bg-white border border-[#E6E2DA] text-xs uppercase text-[#111111] focus:outline-none focus:border-[#111111]"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={handleApplyCoupon}
+          disabled={checkingCoupon || !couponInput.trim()}
+          className="px-4 py-2 bg-white border border-[#111111] text-xs font-semibold text-[#111111] hover:bg-black hover:text-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+        >
+          {checkingCoupon ? '...' : 'Apply'}
+        </button>
+      </div>
+      {appliedCoupon && (
+        <div className="flex items-center justify-between gap-2 bg-[#2D6A4F]/8 border border-[#2D6A4F]/25 px-2.5 py-1.5 text-xs">
+          <span className="font-semibold text-[#2D6A4F]">
+            Coupon {appliedCoupon.code} applied
+          </span>
+          <button
+            type="button"
+            onClick={handleRemoveCoupon}
+            className="inline-flex items-center gap-0.5 text-[#5C564E] hover:text-[#9E2A2B] text-[11px] font-medium cursor-pointer"
+            aria-label="Remove coupon"
+          >
+            <X className="w-3 h-3" />
+            <span>Remove</span>
+          </button>
+        </div>
+      )}
+      {appliedCoupon && couponEval && !couponEval.valid ? (
+        <p className="text-xs text-[#9E2A2B]">{couponEval.reason}</p>
+      ) : couponMsg && (!appliedCoupon || couponMsg.kind === 'err') ? (
+        <p
+          className={`text-xs ${
+            couponMsg.kind === 'ok' ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
+          }`}
+        >
+          {couponMsg.text}
+        </p>
+      ) : couponMsg && couponMsg.kind === 'ok' ? (
+        <p className="text-xs text-[#2D6A4F]">{couponMsg.text}</p>
+      ) : null}
+    </div>
+  );
+
+  const priceBreakdown = (
+    <dl className="space-y-1.5 text-sm tabular-nums">
+      {totals.savingsFromMrp > 0 && (
+        <div className="flex justify-between text-[#5C564E]">
+          <dt>Total MRP ({totals.itemCount} {totals.itemCount === 1 ? 'item' : 'items'})</dt>
+          <dd className="line-through">{formatINR(totals.mrpTotal)}</dd>
+        </div>
+      )}
+      <div className="flex justify-between text-[#5C564E]">
+        <dt>
+          {totals.savingsFromMrp > 0
+            ? 'Item Price'
+            : `Subtotal (${totals.itemCount} ${totals.itemCount === 1 ? 'item' : 'items'})`}
+        </dt>
+        <dd className="text-[#111111]">{formatINR(totals.subtotal)}</dd>
+      </div>
+      {totals.savingsFromMrp > 0 && (
+        <div className="flex justify-between text-[#2D6A4F]">
+          <dt>Product Discount</dt>
+          <dd>-{formatINR(totals.savingsFromMrp)}</dd>
+        </div>
+      )}
+      {totals.discount > 0 && (
+        <div className="flex justify-between text-[#2D6A4F] font-medium">
+          <dt>Coupon Discount ({appliedCoupon?.code})</dt>
+          <dd>-{formatINR(totals.discount)}</dd>
+        </div>
+      )}
+      <div className="flex justify-between text-[#5C564E]">
+        <dt>Delivery Charges</dt>
+        <dd className={totals.shippingFee === 0 ? 'text-[#2D6A4F] font-medium' : ''}>
+          {totals.shippingFee === 0 ? 'Free' : formatINR(totals.shippingFee)}
+        </dd>
+      </div>
+      <div className="flex justify-between text-base font-semibold text-[#111111] pt-2 border-t border-[#E6E2DA]">
+        <dt>Total Payable</dt>
+        <dd>{formatINR(totals.total)}</dd>
+      </div>
+      {totalSavings > 0 && (
+        <p className="text-xs font-medium text-[#2D6A4F] pt-0.5">
+          You save {formatINR(totalSavings)} on this order.
+        </p>
+      )}
+    </dl>
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]"
@@ -452,6 +593,16 @@ export function CartDrawer({
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
+            {step === 'review' && (
+              <button
+                type="button"
+                onClick={() => setStep('checkout')}
+                className="p-1 -ml-1 text-white/80 hover:text-[#DFBE6F] cursor-pointer"
+                aria-label="Back to delivery details"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <h2 className="font-display text-xl font-semibold tracking-wide">
               {step === 'bag'
                 ? `Shopping Bag (${totals.itemCount})`
@@ -459,6 +610,8 @@ export function CartDrawer({
                 ? directItem
                   ? 'Direct Buy Checkout'
                   : 'Secure Checkout'
+                : step === 'review'
+                ? 'Review & Confirm Order'
                 : 'Order Confirmed'}
             </h2>
           </div>
@@ -585,60 +738,8 @@ export function CartDrawer({
 
                 {/* Coupon + Totals */}
                 <div className="border-t border-[#E6E2DA] bg-white p-5 space-y-4">
-                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
-                    <div className="relative flex-1">
-                      <Tag className="w-3.5 h-3.5 text-[#5C564E] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={couponInput}
-                        onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                        placeholder="Coupon (try WELCOME10)"
-                        aria-label="Coupon code"
-                        className="w-full pl-8 pr-3 py-2 border border-[#E6E2DA] text-xs uppercase text-[#111111] focus:outline-none focus:border-[#111111]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={checkingCoupon}
-                      className="px-4 py-2 border border-[#111111] text-xs font-semibold text-[#111111] hover:bg-black hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {checkingCoupon ? '...' : 'Apply'}
-                    </button>
-                  </form>
-                  {appliedCoupon && couponEval && !couponEval.valid ? (
-                    <p className="text-xs -mt-2 text-[#9E2A2B]">
-                      {couponEval.reason}
-                    </p>
-                  ) : couponMsg ? (
-                    <p
-                      className={`text-xs -mt-2 ${
-                        couponMsg.kind === 'ok' ? 'text-[#2D6A4F]' : 'text-[#9E2A2B]'
-                      }`}
-                    >
-                      {couponMsg.text}
-                    </p>
-                  ) : null}
-
-                  <dl className="space-y-1.5 text-sm tabular-nums">
-                    <div className="flex justify-between text-[#5C564E]">
-                      <dt>Subtotal</dt>
-                      <dd>{formatINR(totals.subtotal)}</dd>
-                    </div>
-                    {totals.discount > 0 && (
-                      <div className="flex justify-between text-[#2D6A4F]">
-                        <dt>Coupon ({appliedCoupon?.code})</dt>
-                        <dd>-{formatINR(totals.discount)}</dd>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-[#5C564E]">
-                      <dt>Shipping</dt>
-                      <dd>{totals.shippingFee === 0 ? 'Free' : formatINR(totals.shippingFee)}</dd>
-                    </div>
-                    <div className="flex justify-between text-base font-semibold text-[#111111] pt-2 border-t border-[#E6E2DA]">
-                      <dt>Total</dt>
-                      <dd>{formatINR(totals.total)}</dd>
-                    </div>
-                  </dl>
+                  {couponControl}
+                  {priceBreakdown}
 
                   <button
                     type="button"
@@ -655,7 +756,7 @@ export function CartDrawer({
 
         {/* Step 2: Guest COD Checkout or Signed-in Checkout (no sign-in wall!) */}
         {step === 'checkout' && (
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          <div ref={scrollRef} className="flex-1 overflow-y-auto p-5 space-y-4">
             {user && isAdmin ? (
               <div className="bg-white border border-[#E6E2DA] p-5 text-center space-y-4">
                 <div className="w-11 h-11 mx-auto bg-black text-[#DFBE6F] flex items-center justify-center">
@@ -688,7 +789,7 @@ export function CartDrawer({
                 </button>
               </div>
             ) : (
-              <form id="checkout-form" onSubmit={handlePlaceOrder} className="space-y-4">
+              <form id="checkout-form" onSubmit={handleProceedToReview} className="space-y-4">
                 {!user && (
                   <div className="bg-white border border-[#E6E2DA] p-3 flex items-center justify-between gap-2 text-xs">
                     <div>
@@ -1019,26 +1120,148 @@ export function CartDrawer({
                   </div>
                 )}
 
+                {/* Coupon Code inside Checkout (works for Direct Buy & Bag) */}
+                <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2">
+                  <span className="block text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                    Apply Coupon Code
+                  </span>
+                  {couponControl}
+                </div>
+
+                {/* Full Price Calculation Preview */}
+                <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2">
+                  <span className="block text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                    Price Details
+                  </span>
+                  {priceBreakdown}
+                </div>
+
                 {formError && (
                   <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
                     {formError}
                   </p>
                 )}
 
-                <div className="border-t border-[#E6E2DA] pt-3 flex items-center justify-between text-sm font-semibold text-[#111111] tabular-nums">
-                  <span>Order Total ({totals.itemCount} items)</span>
-                  <span>{formatINR(totals.total)}</span>
-                </div>
-
                 <button
                   type="submit"
-                  disabled={placing}
-                  className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                  className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
                 >
-                  {placing ? 'Placing Order...' : `Confirm Order · ${formatINR(totals.total)}`}
+                  Review Order · {formatINR(totals.total)}
                 </button>
               </form>
             )}
+          </div>
+        )}
+
+        {/* Step 2.5: Review & Price Calculation Confirmation before placing order */}
+        {step === 'review' && (
+          <div ref={scrollRef} className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                  Items ({totals.itemCount})
+                </span>
+                <span className="text-[11px] font-medium text-[#A68232]">
+                  Cash on Delivery
+                </span>
+              </div>
+              <ul className="divide-y divide-[#E6E2DA]">
+                {activeItems.map((item) => (
+                  <li key={getCartItemKey(item)} className="py-2.5 first:pt-0 last:pb-0 flex gap-3">
+                    <img
+                      src={item.imageUrl}
+                      alt={item.name}
+                      referrerPolicy="no-referrer"
+                      className="w-14 h-18 object-cover object-top bg-[#F3F1EC] shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-[#111111] line-clamp-2 leading-snug">
+                        {item.name}
+                      </p>
+                      <p className="text-[11px] text-[#5C564E] mt-0.5">
+                        Size: {item.size}
+                        {item.color && item.color !== 'Standard' ? ` · ${item.color}` : ''} · Qty: {item.quantity}
+                      </p>
+                      <div className="flex items-baseline gap-2 mt-1 tabular-nums">
+                        <span className="text-xs font-semibold text-[#111111]">
+                          {formatINR(item.price * item.quantity)}
+                        </span>
+                        {item.mrp > item.price && (
+                          <span className="text-[11px] text-[#787168] line-through">
+                            {formatINR(item.mrp * item.quantity)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-semibold uppercase tracking-wide text-[#111111]">
+                  Delivery Address
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStep('checkout')}
+                  className="text-[11px] font-medium text-[#A68232] hover:underline cursor-pointer"
+                >
+                  Edit
+                </button>
+              </div>
+              <p className="font-semibold text-[#111111]">{fullName.trim()}</p>
+              <p className="text-[#5C564E] tabular-nums">{normalizePhoneDigits(phone)}</p>
+              <p className="text-[#5C564E] leading-relaxed">
+                {[houseBuilding.trim(), streetLocality.trim()].filter(Boolean).join(', ')}
+                <br />
+                {city.trim()}, {stateName} - {pincode.trim()}
+                {country.trim() && country.trim() !== 'India' ? `, ${country.trim()}` : ''}
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2">
+              <span className="block text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                Coupon Code
+              </span>
+              {couponControl}
+            </div>
+
+            <div className="bg-white border border-[#E6E2DA] p-3.5 space-y-2.5">
+              <span className="block text-xs font-semibold uppercase tracking-wide text-[#111111]">
+                Order Calculation
+              </span>
+              {priceBreakdown}
+              <p className="text-[11px] text-[#5C564E] pt-1 border-t border-[#E6E2DA]">
+                Payment Method: <strong className="text-[#111111]">Cash on Delivery (COD)</strong> — Pay {formatINR(totals.total)} when your order arrives.
+              </p>
+            </div>
+
+            {formError && (
+              <p className="text-xs text-[#9E2A2B] bg-[#9E2A2B]/10 px-3 py-2">
+                {formError}
+              </p>
+            )}
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={placing}
+                onClick={() => setStep('checkout')}
+                className="px-4 py-3.5 border border-[#111111] bg-white text-xs font-semibold text-[#111111] hover:bg-[#F3F1EC] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                disabled={placing}
+                onClick={handlePlaceOrder}
+                className="flex-1 py-3.5 bg-[#C9A24B] text-black text-sm font-semibold hover:bg-[#B08B36] transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {placing ? 'Placing Order...' : `Confirm Order · ${formatINR(totals.total)}`}
+              </button>
+            </div>
           </div>
         )}
 

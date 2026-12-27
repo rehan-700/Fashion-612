@@ -114,7 +114,7 @@ export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
   allCategoryLabel: 'For You',
   collectionEyebrow: 'Fashion 612 Store',
   collectionHeading: 'Shop All Styles',
-  offerBadgeText: 'Save 10% with WELCOME10',
+  offerBadgeText: '',
   storyEyebrow: 'About Fashion 612',
   storyHeading: 'New styles added every week.',
   storyBody:
@@ -157,22 +157,7 @@ export const DEFAULT_PARTNER_SETTINGS: PartnerSettings = {
   partnerTwoSplit: 50,
 };
 
-export const DEFAULT_COUPONS: Coupon[] = [
-  {
-    code: 'WELCOME10',
-    type: 'percent',
-    value: 10,
-    minOrder: 799,
-    active: true,
-  },
-  {
-    code: 'FESTIVE200',
-    type: 'flat',
-    value: 200,
-    minOrder: 1499,
-    active: true,
-  },
-];
+export const DEFAULT_COUPONS: Coupon[] = [];
 
 // Starter sample products ALWAYS default to status: 'draft' and active: false
 // so customers never see sample/seed products on the public storefront.

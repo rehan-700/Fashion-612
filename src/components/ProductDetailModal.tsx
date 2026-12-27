@@ -340,7 +340,7 @@ export function ProductDetailModal({
         <div className="grid grid-cols-1 md:grid-cols-2">
             {/* Left: Multi-Photo Gallery with Zoom */}
             <div className="bg-[#F3F1EC] flex flex-col">
-              <div className="aspect-[3/4] md:aspect-auto md:min-h-[460px] flex-1 relative overflow-hidden">
+              <div className="aspect-[4/4] sm:aspect-[3/4] md:aspect-auto md:min-h-[460px] max-h-[360px] sm:max-h-none flex-1 relative overflow-hidden">
                 {!failedIndices[safeIdx] ? (
                   <img
                     src={currentImg}
@@ -464,7 +464,7 @@ export function ProductDetailModal({
                 </h2>
               )}
 
-              <div className="flex items-baseline gap-2.5 tabular-nums pb-4 border-b border-[#E6E2DA]">
+              <div className="flex items-baseline gap-2.5 tabular-nums pb-3 border-b border-[#E6E2DA]">
                 <span className="text-2xl font-semibold text-[#111111]">
                   {formatINR(product.price)}
                 </span>
@@ -480,9 +480,58 @@ export function ProductDetailModal({
                 )}
               </div>
 
-              <p className="text-sm text-[#5C564E] leading-relaxed mt-4 mb-5">
-                {product.description}
-              </p>
+              {/* Primary Actions: Buy Now + Add to Bag + Wishlist (immediately visible above the fold on mobile & desktop) */}
+              <div className="flex items-center gap-2 sm:gap-2.5 mt-3.5 mb-4">
+                <button
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={handleBuyNow}
+                  className={`flex-[1.15] py-2.5 sm:py-3 px-3 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    outOfStock
+                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
+                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
+                  }`}
+                >
+                  <Zap className="w-4 h-4 shrink-0" />
+                  <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={handleAdd}
+                  className={`flex-1 py-2.5 sm:py-3 px-3 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    outOfStock
+                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
+                      : addedFlash
+                      ? 'bg-[#2D6A4F] text-white'
+                      : 'bg-black text-white hover:bg-[#222222]'
+                  }`}
+                >
+                  {addedFlash ? (
+                    <>
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>Added</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShoppingBag className="w-4 h-4 shrink-0" />
+                      <span>Add to Bag</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleWishlist(product.id)}
+                  className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 border border-[#E6E2DA] bg-white flex items-center justify-center hover:border-[#111111] transition-colors cursor-pointer"
+                  aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
+                >
+                  <Heart
+                    className="w-5 h-5"
+                    fill={isWishlisted ? '#C9A24B' : 'none'}
+                    stroke={isWishlisted ? '#C9A24B' : '#111111'}
+                  />
+                </button>
+              </div>
 
               {/* Colour Selector (when multiple colours exist) */}
               {colors.length > 1 && (
@@ -645,58 +694,9 @@ export function ProductDetailModal({
                 </div>
               )}
 
-              {/* Desktop Primary Actions: Buy Now + Add to Bag + Wishlist */}
-              <div className="hidden sm:flex items-center gap-2.5 mb-4">
-                <button
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={handleBuyNow}
-                  className={`flex-1 py-3 px-4 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    outOfStock
-                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
-                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
-                  }`}
-                >
-                  <Zap className="w-4 h-4" />
-                  <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={handleAdd}
-                  className={`flex-1 py-3 px-4 text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    outOfStock
-                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
-                      : addedFlash
-                      ? 'bg-[#2D6A4F] text-white'
-                      : 'bg-black text-white hover:bg-[#222222]'
-                  }`}
-                >
-                  {addedFlash ? (
-                    <>
-                      <Check className="w-4 h-4" />
-                      <span>Added</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShoppingBag className="w-4 h-4" />
-                      <span>Add to Bag</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleWishlist(product.id)}
-                  className="w-12 h-12 shrink-0 border border-[#E6E2DA] bg-white flex items-center justify-center hover:border-[#111111] transition-colors cursor-pointer"
-                  aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
-                >
-                  <Heart
-                    className="w-5 h-5"
-                    fill={isWishlisted ? '#C9A24B' : 'none'}
-                    stroke={isWishlisted ? '#C9A24B' : '#111111'}
-                  />
-                </button>
-              </div>
+              <p className="text-sm text-[#5C564E] leading-relaxed mt-1 mb-4">
+                {product.description}
+              </p>
 
               {productWaUrl && (
                 <a
@@ -970,52 +970,6 @@ export function ProductDetailModal({
           )}
         </div>
 
-        {/* Mobile Pinned Purchase Bar: Heart + Add to Bag + Direct Buy Now */}
-        <div
-          className={`sm:hidden ${
-            isPage ? 'sticky bottom-[60px] z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]' : 'shrink-0'
-          } bg-white border-t border-[#E6E2DA] px-3 py-2.5 flex items-center gap-2`}
-        >
-          <button
-            type="button"
-            onClick={() => onToggleWishlist(product.id)}
-            className="w-11 h-11 shrink-0 border border-[#E6E2DA] flex items-center justify-center cursor-pointer"
-            aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
-          >
-            <Heart
-              className="w-5 h-5"
-              fill={isWishlisted ? '#C9A24B' : 'none'}
-              stroke={isWishlisted ? '#C9A24B' : '#111111'}
-            />
-          </button>
-          <button
-            type="button"
-            disabled={outOfStock}
-            onClick={handleAdd}
-            className={`flex-1 h-11 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-              outOfStock
-                ? 'bg-[#E6E2DA] text-[#5C564E]'
-                : addedFlash
-                ? 'bg-[#2D6A4F] text-white'
-                : 'bg-black text-white'
-            }`}
-          >
-            {outOfStock ? 'Sold Out' : addedFlash ? 'Added' : 'Add to Bag'}
-          </button>
-          <button
-            type="button"
-            disabled={outOfStock}
-            onClick={handleBuyNow}
-            className={`flex-[1.2] h-11 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-              outOfStock
-                ? 'bg-[#E6E2DA] text-[#5C564E]'
-                : 'bg-[#C9A24B] text-black'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>{outOfStock ? 'Sold Out' : `Buy Now · ${formatINR(product.price)}`}</span>
-          </button>
-        </div>
       </div>
   );
 

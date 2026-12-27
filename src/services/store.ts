@@ -273,7 +273,8 @@ export async function fetchSiteTexts(): Promise<StoreSiteTexts> {
           /curated indian ethnic & contemporary apparel/i.test(val) ||
           /curated indian ethnic and contemporary apparel/i.test(val) ||
           /handpicked styles crafted for real indian celebrations/i.test(val) ||
-          /enjoy seamless checkout/i.test(val)
+          /enjoy seamless checkout/i.test(val) ||
+          /^save 10% with welcome10$/i.test(val.trim())
         ) {
           (merged as unknown as Record<string, unknown>)[k] = DEFAULT_SITE_TEXTS[k];
         }
