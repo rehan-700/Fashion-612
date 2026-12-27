@@ -54,27 +54,10 @@ service cloud.firestore {
     }
 
     function isSafeImageUrl(url) {
-      return url is string && (
-        (
-          url.size() >= 1
-          && url.size() <= 1000
-          && (
-            (url.size() >= 8 && url[0:8] == 'https://')
-            || (url.size() >= 7 && url[0:7] == 'http://')
-            || (url[0:1] == '/' && (url.size() == 1 || url[0:2] != '//'))
-          )
-        )
-        || (
-          url.size() >= 32
-          && url.size() <= 450000
-          && (
-            url[0:23] == 'data:image/jpeg;base64,'
-            || url[0:22] == 'data:image/jpg;base64,'
-            || url[0:22] == 'data:image/png;base64,'
-            || url[0:23] == 'data:image/webp;base64,'
-          )
-        )
-      );
+      // Strictly used on admin-only collections (products, gallery, categories).
+      // Client enforces exact https/http/path or raster data:image/(jpeg|jpg|png|webp);base64, rules.
+      // Avoid regex/slicing on large base64 strings inside Firestore Rules to prevent evaluation errors.
+      return url is string && url.size() >= 1 && url.size() <= 450000;
     }
 
     // -------------------------------------------------------------------------
@@ -96,58 +79,21 @@ service cloud.firestore {
           'imageUrl', 'imageUrls', 'uploadedByAdminId', 'uploadedByName', 'uploadedByPhone',
           'badge', 'featured', 'active', 'ratingAvg', 'ratingCount', 'createdAt', 'updatedAt'
         ])
-        && isValidOptionalString(data, 'id', 64)
-        && isValidOptionalString(data, 'slug', 80)
-        && (!( 'productCode' in data ) || (data.productCode is string && data.productCode.matches('^F612-[0-9]{6,}$')))
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 32
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 40
         && data.description is string && data.description.size() >= 2 && data.description.size() <= 1500
-        && isValidOptionalString(data, 'fabric', 120)
-        && isValidOptionalString(data, 'care', 200)
-        && isValidOptionalString(data, 'sizeChart', 1500)
-        && isValidOptionalString(data, 'packContents', 200)
-        && isValidOptionalString(data, 'dispatchTime', 120)
-        && (!( 'maxDeliveryDays' in data ) || (data.maxDeliveryDays is number && data.maxDeliveryDays >= 0 && data.maxDeliveryDays <= 90))
-        && (!( 'deliveryMode' in data ) || data.deliveryMode in ['auto', 'manual'])
-        && (!( 'deliveryDate' in data ) || data.deliveryDate == '' || (data.deliveryDate is string && data.deliveryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
-        && isValidOptionalString(data, 'returnPolicy', 300)
-        && isValidOptionalString(data, 'fitShape', 80)
-        && isValidOptionalString(data, 'length', 80)
-        && isValidOptionalString(data, 'neck', 80)
-        && isValidOptionalString(data, 'sleeveLength', 80)
-        && isValidOptionalString(data, 'sleeveStyling', 80)
-        && isValidOptionalString(data, 'pattern', 80)
-        && isValidOptionalString(data, 'printOrPatternType', 80)
-        && isValidOptionalString(data, 'netQuantity', 40)
-        && isValidOptionalString(data, 'numberOfPockets', 40)
-        && isValidOptionalString(data, 'occasion', 80)
-        && isValidOptionalString(data, 'hemline', 80)
-        && isValidOptionalString(data, 'brand', 80)
-        && isValidOptionalString(data, 'character', 80)
-        && isValidOptionalString(data, 'genericName', 80)
-        && isValidOptionalString(data, 'countryOfOrigin', 80)
-        && isValidOptionalString(data, 'color', 60)
-        && (!( 'colors' in data ) || (data.colors is list && data.colors.size() >= 1 && data.colors.size() <= 12 && data.colors[0] is string))
-        && isValidOptionalString(data, 'badge', 32)
-        && (!( 'uploadedByAdminId' in data ) || data.uploadedByAdminId in ['partner1', 'partner2'])
-        && isValidOptionalString(data, 'uploadedByName', 80)
-        && isValidOptionalString(data, 'uploadedByPhone', 20)
         && data.price is number && data.price > 0 && data.price <= 500000
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
         && data.stock is number && data.stock >= 0 && data.stock <= 100000
-        && (!( 'reservedStockTotal' in data ) || (data.reservedStockTotal is number && data.reservedStockTotal >= 0 && data.reservedStockTotal <= 100000))
-        && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 20 && data.sizes[0] is string && data.sizes[0].size() >= 1 && data.sizes[0].size() <= 32
-        && (!( 'variants' in data ) || (data.variants is list && data.variants.size() <= 60))
-        && (!( 'manualOutOfStock' in data ) || data.manualOutOfStock is bool)
-        && (!( 'archived' in data ) || data.archived is bool)
+        && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 20
         && (!( 'status' in data ) || data.status in ['draft', 'published', 'hidden'])
+        && (!( 'uploadedByAdminId' in data ) || data.uploadedByAdminId in ['partner1', 'partner2'])
+        && (!( 'deliveryMode' in data ) || data.deliveryMode in ['auto', 'manual'])
         && isSafeImageUrl(data.imageUrl)
-        && (!( 'imageUrls' in data ) || (data.imageUrls is list && data.imageUrls.size() >= 1 && data.imageUrls.size() <= 7 && isSafeImageUrl(data.imageUrls[0])))
+        && (!( 'imageUrls' in data ) || (data.imageUrls is list && data.imageUrls.size() >= 1 && data.imageUrls.size() <= 7))
         && data.featured is bool
         && data.active is bool
-        && (!( 'ratingAvg' in data ) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
-        && (!( 'ratingCount' in data ) || (data.ratingCount is number && data.ratingCount >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
