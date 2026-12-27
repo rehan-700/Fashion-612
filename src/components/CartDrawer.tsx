@@ -139,7 +139,8 @@ export function CartDrawer({
     if (open) {
       setFormError('');
       setAuthError('');
-      if (prevTargetRef.current !== directKey) {
+      const targetChanged = prevTargetRef.current !== directKey;
+      if (targetChanged) {
         prevTargetRef.current = directKey;
         setAppliedCoupon(null);
         setCouponInput('');
@@ -147,6 +148,8 @@ export function CartDrawer({
       }
       if (directItem) {
         setStep('checkout');
+      } else if (targetChanged) {
+        setStep(initialStep);
       } else if (step === 'confirmed' && items.length > 0) {
         setStep(initialStep);
       } else if (initialStep === 'checkout' && step === 'bag') {

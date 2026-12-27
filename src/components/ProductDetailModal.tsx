@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsRight,
   ChevronUp,
   Copy,
   Heart,
@@ -12,15 +13,15 @@ import {
   Plus,
   RotateCcw,
   Ruler,
+  Share2,
   ShoppingBag,
   Star,
   Truck,
   X,
-  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Product, ProductGalleryImage, Review, StorePublicConfig } from '../types';
 import {
@@ -92,7 +93,9 @@ export function ProductDetailModal({
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const [specsCopied, setSpecsCopied] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [showAdditionalDetails, setShowAdditionalDetails] = useState(true);
+  const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
     if (!product) return;
@@ -295,13 +298,34 @@ export function ProductDetailModal({
     }
   };
 
+  const handleShare = async () => {
+    const shareUrl = window.location.href;
+    const shareTitle = `${product.name} — Fashion 612`;
+    const shareText = `Check out ${product.name} for ${formatINR(product.price)} on Fashion 612`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        return;
+      }
+    } catch {
+      // user cancelled or share unavailable — fall through to clipboard copy
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const isPage = mode === 'page';
 
   const cardInner = (
     <div
       className={
         isPage
-          ? 'bg-[#FAF9F6] w-full max-w-6xl mx-auto border border-[#E6E2DA] shadow-sm flex flex-col'
+          ? 'bg-[#FAF9F6] w-full max-w-6xl mx-auto border border-[#E6E2DA] shadow-sm flex flex-col pb-20 sm:pb-0'
           : 'animate-modal-in relative bg-[#FAF9F6] w-full max-w-4xl h-[96vh] sm:h-auto sm:max-h-[90vh] shadow-2xl flex flex-col overflow-hidden'
       }
     >
@@ -338,9 +362,27 @@ export function ProductDetailModal({
       {/* Product content */}
       <div className={isPage ? '' : 'flex-1 overflow-y-auto overscroll-contain'}>
         <div className="grid grid-cols-1 md:grid-cols-2">
-            {/* Left: Multi-Photo Gallery with Zoom */}
-            <div className="bg-[#F3F1EC] flex flex-col">
-              <div className="aspect-[4/4] sm:aspect-[3/4] md:aspect-auto md:min-h-[460px] max-h-[360px] sm:max-h-none flex-1 relative overflow-hidden">
+            {/* Left: Full Uncropped Multi-Photo Gallery with Zoom & Swipe */}
+            <div className="bg-white flex flex-col border-b md:border-b-0 md:border-r border-[#E6E2DA]">
+              <div
+                className="w-full h-[330px] sm:h-[460px] md:h-[520px] bg-white relative overflow-hidden flex items-center justify-center touch-pan-y"
+                onTouchStart={(e) => {
+                  touchStartX.current = e.touches[0]?.clientX ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  if (touchStartX.current === null || gallery.length <= 1) return;
+                  const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+                  const dx = endX - touchStartX.current;
+                  touchStartX.current = null;
+                  if (Math.abs(dx) < 40) return;
+                  setZoomed(false);
+                  if (dx < 0) {
+                    setActiveImgIdx((i) => (i + 1) % gallery.length);
+                  } else {
+                    setActiveImgIdx((i) => (i - 1 + gallery.length) % gallery.length);
+                  }
+                }}
+              >
                 {!failedIndices[safeIdx] ? (
                   <img
                     src={currentImg}
@@ -350,12 +392,12 @@ export function ProductDetailModal({
                     onError={() =>
                       setFailedIndices((prev) => ({ ...prev, [safeIdx]: true }))
                     }
-                    className={`w-full h-full object-cover object-top transition-transform duration-300 cursor-zoom-in ${
+                    className={`w-full h-full object-contain object-center transition-transform duration-300 cursor-zoom-in select-none ${
                       zoomed ? 'scale-150 cursor-zoom-out' : 'scale-100'
                     }`}
                   />
                 ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
+                  <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[#F3F1EC]">
                     <span className="font-display text-2xl text-[#111111]">
                       Fashion 612
                     </span>
@@ -367,7 +409,7 @@ export function ProductDetailModal({
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
                   aria-label={zoomed ? 'Zoom out photo' : 'Zoom in photo'}
-                  className="absolute top-2.5 right-2.5 w-8 h-8 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
+                  className="absolute top-2.5 right-2.5 w-8 h-8 bg-black/60 text-white flex items-center justify-center hover:bg-black cursor-pointer"
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
                 </button>
@@ -381,7 +423,7 @@ export function ProductDetailModal({
                         setActiveImgIdx((i) => (i - 1 + gallery.length) % gallery.length);
                       }}
                       aria-label="Previous photo"
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
+                      className="hidden sm:flex absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/55 text-white items-center justify-center hover:bg-black cursor-pointer"
                     >
                       <ChevronLeft className="w-5 h-5" />
                     </button>
@@ -392,36 +434,60 @@ export function ProductDetailModal({
                         setActiveImgIdx((i) => (i + 1) % gallery.length);
                       }}
                       aria-label="Next photo"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/65 text-white flex items-center justify-center hover:bg-black cursor-pointer"
+                      className="hidden sm:flex absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 bg-black/55 text-white items-center justify-center hover:bg-black cursor-pointer"
                     >
                       <ChevronRight className="w-5 h-5" />
                     </button>
-                    <span className="absolute bottom-2.5 right-2.5 bg-black/75 text-white text-[11px] font-medium px-2.5 py-1 tabular-nums">
+                    <span className="absolute bottom-2.5 right-2.5 bg-black/65 text-white text-[10px] font-medium px-2 py-0.5 tabular-nums">
                       {safeIdx + 1} / {gallery.length}
                     </span>
                   </>
                 )}
               </div>
 
+              {/* Clean pagination dots under main photo */}
               {gallery.length > 1 && (
-                <div className="flex gap-2 overflow-x-auto p-2.5 bg-white border-t border-[#E6E2DA]">
+                <div className="flex items-center justify-center gap-1.5 py-2 bg-white">
+                  {gallery.map((_, idx) => (
+                    <button
+                      key={`${product.id}-dot-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setZoomed(false);
+                        setActiveImgIdx(idx);
+                      }}
+                      aria-label={`Show photo ${idx + 1}`}
+                      className={`h-1.5 transition-all cursor-pointer rounded-full ${
+                        idx === safeIdx ? 'w-5 bg-[#C9A24B]' : 'w-1.5 bg-[#D6D0C5] hover:bg-[#9E9589]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {/* Thumbnails strip (uncropped object-contain) */}
+              {gallery.length > 1 && (
+                <div className="flex gap-1.5 sm:gap-2 overflow-x-auto px-3 pb-2.5 pt-0.5 bg-white">
                   {gallery.map((imgUrl, idx) => (
                     <button
                       key={`${product.id}-thumb-${idx}`}
                       type="button"
-                      onClick={() => setActiveImgIdx(idx)}
+                      onClick={() => {
+                        setZoomed(false);
+                        setActiveImgIdx(idx);
+                      }}
                       aria-label={`View photo ${idx + 1}`}
-                      className={`w-14 h-16 shrink-0 overflow-hidden border-2 cursor-pointer transition-colors ${
+                      className={`w-11 h-12 sm:w-14 sm:h-16 shrink-0 overflow-hidden bg-white border-2 cursor-pointer transition-colors ${
                         idx === safeIdx
                           ? 'border-[#C9A24B]'
-                          : 'border-transparent opacity-75 hover:opacity-100'
+                          : 'border-[#E6E2DA] opacity-80 hover:opacity-100'
                       }`}
                     >
                       <img
                         src={imgUrl}
                         alt=""
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-top"
+                        className="w-full h-full object-contain object-center"
                       />
                     </button>
                   ))}
@@ -430,122 +496,21 @@ export function ProductDetailModal({
             </div>
 
             {/* Right: Contiguous Purchase Module */}
-            <div className="p-5 sm:p-8 flex flex-col">
-              <div className="flex items-center flex-wrap gap-2 text-xs text-[#5C564E] mb-2">
-                <span>{product.category}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono font-medium text-[#111111]" title="Permanent Fashion 612 Product Code">
-                  {publicCode}
-                </span>
-                {avgRating && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 text-[#111111] font-medium tabular-nums">
-                      <Star className="w-3.5 h-3.5 fill-[#C9A24B] text-[#C9A24B]" />
-                      {avgRating}
-                    </span>
-                  </>
-                )}
-              </div>
-
-              {isPage ? (
-                <h1
-                  id="pdp-title"
-                  className="font-display text-2xl sm:text-4xl font-semibold text-[#111111] leading-tight mb-3 text-balance"
-                >
-                  {product.name}
-                </h1>
-              ) : (
-                <h2
-                  id="pdp-title"
-                  className="font-display text-2xl sm:text-3xl font-semibold text-[#111111] leading-tight mb-3 text-balance"
-                >
-                  {product.name}
-                </h2>
-              )}
-
-              <div className="flex items-baseline gap-2.5 tabular-nums pb-3 border-b border-[#E6E2DA]">
-                <span className="text-2xl font-semibold text-[#111111]">
-                  {formatINR(product.price)}
-                </span>
-                {product.mrp > product.price && (
-                  <span className="text-sm text-[#5C564E] line-through">
-                    {formatINR(product.mrp)}
-                  </span>
-                )}
-                {discountPct > 0 && (
-                  <span className="text-sm font-semibold text-[#A68232]">
-                    Save {discountPct}%
-                  </span>
-                )}
-              </div>
-
-              {/* Primary Actions: Buy Now + Add to Bag + Wishlist (immediately visible above the fold on mobile & desktop) */}
-              <div className="flex items-center gap-2 sm:gap-2.5 mt-3.5 mb-4">
-                <button
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={handleBuyNow}
-                  className={`flex-[1.15] py-2.5 sm:py-3 px-3 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                    outOfStock
-                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
-                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
-                  }`}
-                >
-                  <Zap className="w-4 h-4 shrink-0" />
-                  <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={handleAdd}
-                  className={`flex-1 py-2.5 sm:py-3 px-3 sm:px-4 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                    outOfStock
-                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
-                      : addedFlash
-                      ? 'bg-[#2D6A4F] text-white'
-                      : 'bg-black text-white hover:bg-[#222222]'
-                  }`}
-                >
-                  {addedFlash ? (
-                    <>
-                      <Check className="w-4 h-4 shrink-0" />
-                      <span>Added</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShoppingBag className="w-4 h-4 shrink-0" />
-                      <span>Add to Bag</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleWishlist(product.id)}
-                  className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 border border-[#E6E2DA] bg-white flex items-center justify-center hover:border-[#111111] transition-colors cursor-pointer"
-                  aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
-                >
-                  <Heart
-                    className="w-5 h-5"
-                    fill={isWishlisted ? '#C9A24B' : 'none'}
-                    stroke={isWishlisted ? '#C9A24B' : '#111111'}
-                  />
-                </button>
-              </div>
-
-              {/* Colour Selector (when multiple colours exist) */}
+            <div className="px-4 pt-3 pb-4 sm:p-8 flex flex-col">
+              {/* Colour Swatch Thumbnail Strip right at top (like Similar Products) when multiple colours exist */}
               {colors.length > 1 && (
-                <div className="mb-4">
-                  <span className="block text-xs font-semibold tracking-wide uppercase text-[#111111] mb-2">
-                    Select Colour: <span className="font-normal normal-case text-[#5C564E]">{chosenColor}</span>
+                <div className="mb-4 pb-3.5 border-b border-[#E6E2DA]">
+                  <span className="block text-xs font-semibold text-[#111111] mb-2">
+                    {colors.length} Colours · <span className="font-normal text-[#5C564E]">{chosenColor}</span>
                   </span>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex gap-2 overflow-x-auto pb-1">
                     {colors.map((c) => {
                       const active = chosenColor === c;
                       const cLower = c.trim().toLowerCase();
-                      const cPhotoCount = galleryDocs.filter(
+                      const cPhotos = galleryDocs.filter(
                         (d) => (d.color || '').trim().toLowerCase() === cLower
-                      ).length;
+                      );
+                      const cThumb = cPhotos[0]?.imageUrl;
                       return (
                         <button
                           key={c}
@@ -557,20 +522,41 @@ export function ProductDetailModal({
                             setFailedIndices({});
                             setQuantity(1);
                           }}
-                          className={`px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-                            active
-                              ? 'bg-black text-[#DFBE6F] border-black'
-                              : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                          className={`shrink-0 flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                            cThumb ? 'w-[58px]' : ''
                           }`}
                         >
-                          <span>{c}</span>
-                          {cPhotoCount > 0 && (
+                          {cThumb ? (
                             <span
-                              className={`text-[10px] tabular-nums ${
-                                active ? 'text-[#DFBE6F]/80' : 'text-[#787168]'
+                              className={`w-[58px] h-[70px] bg-white border-2 overflow-hidden flex items-center justify-center ${
+                                active ? 'border-[#C9A24B]' : 'border-[#E6E2DA] hover:border-[#111111]'
                               }`}
                             >
-                              ({cPhotoCount})
+                              <img
+                                src={cThumb}
+                                alt={c}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-contain object-center"
+                              />
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-3 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'bg-black text-[#DFBE6F] border-black'
+                                  : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                              }`}
+                            >
+                              {c}
+                            </span>
+                          )}
+                          {cThumb && (
+                            <span
+                              className={`text-[10px] leading-tight text-center truncate w-full ${
+                                active ? 'font-semibold text-[#111111]' : 'text-[#5C564E]'
+                              }`}
+                            >
+                              {c}
                             </span>
                           )}
                         </button>
@@ -579,6 +565,90 @@ export function ProductDetailModal({
                   </div>
                 </div>
               )}
+
+              {/* Title row with Wishlist & Share stacked icon+label buttons on the right */}
+              <div className="flex items-start justify-between gap-3 mb-1.5">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-[#5C564E] mb-1">
+                    <span>{product.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-medium text-[#111111]" title="Permanent Fashion 612 Product Code">
+                      {publicCode}
+                    </span>
+                    {avgRating && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-0.5 text-[#111111] font-medium tabular-nums">
+                          <Star className="w-3 h-3 fill-[#C9A24B] text-[#C9A24B]" />
+                          {avgRating}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {isPage ? (
+                    <h1
+                      id="pdp-title"
+                      className="text-[17px] sm:font-display sm:text-3xl font-semibold text-[#111111] leading-snug text-balance"
+                    >
+                      {product.name}
+                    </h1>
+                  ) : (
+                    <h2
+                      id="pdp-title"
+                      className="text-[17px] sm:font-display sm:text-2xl font-semibold text-[#111111] leading-snug text-balance"
+                    >
+                      {product.name}
+                    </h2>
+                  )}
+                </div>
+
+                {/* Wishlist & Share stacked icon + label buttons (matching screenshot) */}
+                <div className="flex items-start gap-3 shrink-0 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onToggleWishlist(product.id)}
+                    className="flex flex-col items-center justify-center gap-0.5 min-w-[44px] text-[#111111] hover:text-[#A68232] transition-colors cursor-pointer"
+                    aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
+                  >
+                    <Heart
+                      className="w-5 h-5"
+                      fill={isWishlisted ? '#C9A24B' : 'none'}
+                      stroke={isWishlisted ? '#C9A24B' : '#111111'}
+                    />
+                    <span className={`text-[10px] font-medium ${isWishlisted ? 'text-[#A68232]' : 'text-[#5C564E]'}`}>
+                      {isWishlisted ? 'Saved' : 'Wishlist'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleShare}
+                    className="flex flex-col items-center justify-center gap-0.5 min-w-[40px] text-[#111111] hover:text-[#A68232] transition-colors cursor-pointer"
+                    aria-label="Share product"
+                  >
+                    <Share2 className="w-5 h-5" />
+                    <span className="text-[10px] font-medium text-[#5C564E]">
+                      {shareCopied ? 'Copied' : 'Share'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Price Row */}
+              <div className="flex items-baseline gap-2 tabular-nums pb-4 border-b border-[#E6E2DA] mb-4">
+                <span className="text-2xl font-bold text-[#111111]">
+                  {formatINR(product.price)}
+                </span>
+                {product.mrp > product.price && (
+                  <span className="text-sm text-[#787168] line-through">
+                    {formatINR(product.mrp)}
+                  </span>
+                )}
+                {discountPct > 0 && (
+                  <span className="text-sm font-semibold text-[#A68232]">
+                    {discountPct}% off
+                  </span>
+                )}
+              </div>
 
               {/* Size Selector with variant stock */}
               <div className="mb-4">
@@ -693,6 +763,47 @@ export function ProductDetailModal({
                   </div>
                 </div>
               )}
+
+              {/* Desktop Primary Actions: Add to Bag + Buy Now */}
+              <div className="hidden sm:flex items-center gap-3 mb-4">
+                <button
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={handleAdd}
+                  className={`flex-1 py-3 px-4 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    outOfStock
+                      ? 'bg-[#E6E2DA] text-[#5C564E] border-[#E6E2DA] cursor-not-allowed'
+                      : addedFlash
+                      ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
+                      : 'bg-white text-[#111111] border-[#111111] hover:bg-black hover:text-white'
+                  }`}
+                >
+                  {addedFlash ? (
+                    <>
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>Added to Bag</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShoppingBag className="w-4 h-4 shrink-0" />
+                      <span>{outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={handleBuyNow}
+                  className={`flex-1 py-3 px-4 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    outOfStock
+                      ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
+                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
+                  }`}
+                >
+                  <ChevronsRight className="w-4 h-4 shrink-0" />
+                  <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
+                </button>
+              </div>
 
               <p className="text-sm text-[#5C564E] leading-relaxed mt-1 mb-4">
                 {product.description}
@@ -947,12 +1058,12 @@ export function ProductDetailModal({
                     onClick={() => onSelectRelated?.(rp)}
                     className="text-left group cursor-pointer border border-[#EAE5DC] hover:border-[#C9A24B] overflow-hidden bg-[#FAF9F6]"
                   >
-                    <div className="aspect-[3/4] bg-[#F3F1EC] overflow-hidden">
+                    <div className="aspect-[3/4] bg-white overflow-hidden">
                       <img
                         src={rp.imageUrl}
                         alt={rp.name}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform"
+                        className="w-full h-full object-contain object-center group-hover:scale-105 transition-transform"
                       />
                     </div>
                     <div className="p-2">
@@ -970,7 +1081,53 @@ export function ProductDetailModal({
           )}
         </div>
 
+      {/* Fixed Mobile Bottom Action Bar: Add to Bag + Buy Now (exact layout matching reference) */}
+      <div
+        className={`sm:hidden ${
+          isPage
+            ? 'fixed bottom-0 inset-x-0 z-40 shadow-[0_-4px_16px_rgba(0,0,0,0.08)]'
+            : 'shrink-0'
+        } bg-white border-t border-[#E6E2DA] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2.5`}
+      >
+        <button
+          type="button"
+          disabled={outOfStock}
+          onClick={handleAdd}
+          className={`flex-1 h-11 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            outOfStock
+              ? 'bg-[#E6E2DA] text-[#5C564E] border-[#E6E2DA]'
+              : addedFlash
+              ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
+              : 'bg-white text-[#111111] border-[#111111]'
+          }`}
+        >
+          {addedFlash ? (
+            <>
+              <Check className="w-4 h-4 shrink-0" />
+              <span>Added</span>
+            </>
+          ) : (
+            <>
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              <span>{outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          disabled={outOfStock}
+          onClick={handleBuyNow}
+          className={`flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            outOfStock
+              ? 'bg-[#E6E2DA] text-[#5C564E]'
+              : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
+          }`}
+        >
+          <ChevronsRight className="w-4 h-4 shrink-0" />
+          <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
+        </button>
       </div>
+    </div>
   );
 
   if (isPage) {

@@ -1698,7 +1698,8 @@ function FashionStoreApp() {
         onOpenLegal={(page) => navigatePath(buildLegalPath(page))}
       />
 
-      {/* Slim Mobile Bottom Navigation Bar */}
+      {/* Slim Mobile Bottom Navigation Bar (hidden on active product page where Add to Bag + Buy Now bar sits) */}
+      {!(route.view === 'product' && routedProduct) && (
       <nav
         aria-label="Mobile quick navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E6E2DA] grid grid-cols-5 h-[58px]"
@@ -1765,6 +1766,7 @@ function FashionStoreApp() {
           <span>Profile</span>
         </button>
       </nav>
+      )}
 
       {/* Delivery Location Modal */}
       {deliveryModalOpen && (
