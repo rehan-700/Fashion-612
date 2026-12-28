@@ -7,7 +7,12 @@ import {
   computeVariantAvailable,
   filterAndSortCatalog,
   formatProductCode,
+  getActiveColorOptions,
   getCartItemKey,
+  getColorAvailableStock,
+  getEffectiveColorPrice,
+  getGalleryImagesForColor,
+  getNormalizedColorOptions,
   getProductAvailableStock,
   isCustomerVisibleProduct,
   isLegacyTestProduct,
@@ -16,8 +21,10 @@ import {
   isRevenueEligibleOrder,
   isValidProductCode,
   isVariantPurchasable,
+  normalizeHexColor,
   planOrderInventoryTransition,
   stripPrivateProductFields,
+  suggestColorHex,
   validateCartAgainstStock,
 } from './inventory';
 import { getInitialPaymentStatus, getRazorpayGatewayStatus, isPaymentMethodAvailable } from './payment';
@@ -297,4 +304,107 @@ test('stripPrivateProductFields removes supplierLink and supports out_for_delive
   assert.equal(canTransitionOrderStatus('shipped', 'out_for_delivery'), true);
   assert.equal(canTransitionOrderStatus('out_for_delivery', 'delivered'), true);
 });
+
+test('suggestColorHex and normalizeHexColor map common fashion colours accurately', () => {
+  assert.equal(suggestColorHex('Brown'), '#6F4E37');
+  assert.equal(suggestColorHex('White'), '#FFFFFF');
+  assert.equal(suggestColorHex('Black'), '#161616');
+  assert.equal(suggestColorHex('Maroon'), '#800020');
+  assert.equal(suggestColorHex('Deep Navy Blue'), '#1B2A4A');
+  assert.equal(normalizeHexColor('#abc', 'Black'), '#AABBCC');
+  assert.equal(normalizeHexColor('invalid', 'Olive'), '#556B2F');
+});
+
+test('colour options migrate legacy products, respect active toggle, and compute price overrides', () => {
+  const legacy: Product = {
+    ...sampleProducts[1],
+    colorOptions: undefined,
+    color: 'Blush Rose',
+  };
+  const migrated = getNormalizedColorOptions(legacy);
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].name, 'Blush Rose');
+  assert.equal(migrated[0].active, true);
+
+  const polo: Product = {
+    ...sampleProducts[0],
+    id: 'polo-1',
+    name: "Men's Polo T-Shirt",
+    price: 300,
+    mrp: 599,
+    colorOptions: [
+      { name: 'Brown', hex: '#6F4E37', active: true, sortOrder: 0 },
+      { name: 'White', hex: '#FFFFFF', active: true, price: 349, sortOrder: 1 },
+      { name: 'Maroon', hex: '#800020', active: false, sortOrder: 2 },
+    ],
+    variants: [
+      { variantId: buildVariantId('M', 'Brown'), size: 'M', color: 'Brown', physicalStock: 10, reservedStock: 0 },
+      { variantId: buildVariantId('L', 'Brown'), size: 'L', color: 'Brown', physicalStock: 10, reservedStock: 0 },
+      { variantId: buildVariantId('M', 'White'), size: 'M', color: 'White', physicalStock: 0, reservedStock: 0 },
+      { variantId: buildVariantId('M', 'Maroon'), size: 'M', color: 'Maroon', physicalStock: 5, reservedStock: 0 },
+    ],
+  };
+
+  assert.deepEqual(
+    getActiveColorOptions(polo).map((c) => c.name),
+    ['Brown', 'White']
+  );
+  assert.equal(getEffectiveColorPrice(polo, 'Brown'), 300);
+  assert.equal(getEffectiveColorPrice(polo, 'White'), 349);
+  assert.equal(getColorAvailableStock(polo, 'Brown'), 20);
+  assert.equal(getColorAvailableStock(polo, 'White'), 0);
+  assert.equal(getColorAvailableStock(polo, 'Maroon'), 0);
+
+  // Search/filter must match active colours and exclude inactive Maroon
+  assert.equal(
+    filterAndSortCatalog([polo], { category: 'All', searchQuery: 'brown polo', sortBy: 'featured' }).length,
+    1
+  );
+  assert.equal(
+    filterAndSortCatalog([polo], { category: 'All', searchQuery: '', color: 'maroon', sortBy: 'featured' }).length,
+    0
+  );
+
+  // Inactive colour in cart must fail validation
+  const cartIssues = validateCartAgainstStock(
+    [
+      {
+        productId: 'polo-1',
+        sku: polo.sku,
+        name: polo.name,
+        category: polo.category,
+        size: 'M',
+        color: 'Maroon',
+        price: 300,
+        mrp: 599,
+        quantity: 1,
+        imageUrl: '/a.jpg',
+      },
+    ],
+    [polo]
+  );
+  assert.equal(cartIssues.length, 1);
+  assert.match(cartIssues[0].message, /no longer available/i);
+});
+
+test('getGalleryImagesForColor strictly isolates photos per colour and never mixes colours', () => {
+  const polo: Product = {
+    ...sampleProducts[0],
+    imageUrl: '/brown-1.jpg',
+    colorOptions: [
+      { name: 'Brown', hex: '#6F4E37', active: true, sortOrder: 0 },
+      { name: 'White', hex: '#FFFFFF', active: true, sortOrder: 1 },
+    ],
+  };
+  const gallery = [
+    { id: 'g1', color: 'Brown', imageUrl: '/brown-1.jpg', sortOrder: 0 },
+    { id: 'g2', color: 'Brown', imageUrl: '/brown-2.jpg', sortOrder: 1 },
+    { id: 'g3', color: 'White', imageUrl: '/white-1.jpg', sortOrder: 2 },
+    { id: 'g4', color: 'White', imageUrl: '/white-2.jpg', sortOrder: 3 },
+  ];
+
+  assert.deepEqual(getGalleryImagesForColor(polo, 'Brown', gallery), ['/brown-1.jpg', '/brown-2.jpg']);
+  assert.deepEqual(getGalleryImagesForColor(polo, 'White', gallery), ['/white-1.jpg', '/white-2.jpg']);
+});
+
 

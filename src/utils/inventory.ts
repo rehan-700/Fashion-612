@@ -3,11 +3,124 @@ import {
   Order,
   OrderStatus,
   Product,
+  ProductColorOption,
+  ProductGalleryImage,
   ProductStatus,
   ProductVariant,
 } from '../types';
 
 export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+export const COLOR_HEX_MAP: Record<string, string> = {
+  brown: '#6F4E37',
+  chocolate: '#4A2C2A',
+  coffee: '#5C4033',
+  tan: '#C19A6B',
+  camel: '#C19A6B',
+  white: '#FFFFFF',
+  'off white': '#F8F4E8',
+  ivory: '#FFFFF0',
+  cream: '#F5EFE2',
+  beige: '#DCC9B1',
+  khaki: '#BDB76B',
+  black: '#161616',
+  charcoal: '#36454F',
+  grey: '#808080',
+  gray: '#808080',
+  'dark grey': '#4B5563',
+  'dark gray': '#4B5563',
+  'light grey': '#D1D5DB',
+  'light gray': '#D1D5DB',
+  silver: '#C0C0C0',
+  maroon: '#800020',
+  burgundy: '#6E1423',
+  wine: '#722F37',
+  red: '#C62828',
+  crimson: '#A81C2F',
+  rust: '#B7410E',
+  coral: '#E07A5F',
+  peach: '#F4B69C',
+  pink: '#E97EA1',
+  'rose pink': '#D96C8D',
+  'baby pink': '#F4C2C2',
+  magenta: '#B52B65',
+  orange: '#E67E22',
+  mustard: '#D4A017',
+  yellow: '#E6C229',
+  gold: '#C9A24B',
+  golden: '#C9A24B',
+  olive: '#556B2F',
+  'olive green': '#556B2F',
+  'army green': '#4B5320',
+  green: '#2E7D32',
+  'bottle green': '#1B4D3E',
+  emerald: '#107C5B',
+  sage: '#9CAF88',
+  mint: '#98D8C8',
+  'rama green': '#267C74',
+  teal: '#147A7E',
+  turquoise: '#30B3A7',
+  blue: '#2563EB',
+  'royal blue': '#2447B2',
+  'sky blue': '#6CB4EE',
+  'light blue': '#93C5FD',
+  denim: '#4A6FA5',
+  indigo: '#3F51B5',
+  navy: '#1B2A4A',
+  'navy blue': '#1B2A4A',
+  purple: '#6B3FA0',
+  lavender: '#B5A3D6',
+  violet: '#7F52A0',
+  plum: '#5D3954',
+  lilac: '#C8A2C8',
+  multicolor: '#C9A24B',
+  multicolour: '#C9A24B',
+  multi: '#C9A24B',
+  standard: '#C9A24B',
+};
+
+export function isValidHexColor(hex?: string): boolean {
+  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test((hex || '').trim());
+}
+
+export function suggestColorHex(colorName?: string): string {
+  const clean = (colorName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return '#8B8B8B';
+  if (COLOR_HEX_MAP[clean]) return COLOR_HEX_MAP[clean];
+  // Match longest keyword inside compound names like "Deep Navy Blue" or "Dark Olive"
+  const keys = Object.keys(COLOR_HEX_MAP).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (key === 'standard') continue;
+    if (clean.includes(key)) {
+      return COLOR_HEX_MAP[key];
+    }
+  }
+  return '#8B8B8B';
+}
+
+export function normalizeHexColor(hex: string | undefined, colorName?: string): string {
+  const trimmed = (hex || '').trim();
+  if (isValidHexColor(trimmed)) {
+    if (trimmed.length === 4) {
+      const r = trimmed[1];
+      const g = trimmed[2];
+      const b = trimmed[3];
+      return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+    }
+    return trimmed.toUpperCase();
+  }
+  return suggestColorHex(colorName);
+}
+
+/** Light swatches (white/ivory/cream) need a slightly darker border ring for crisp visibility. */
+export function isLightSwatchHex(hex?: string): boolean {
+  const norm = normalizeHexColor(hex);
+  const r = parseInt(norm.slice(1, 3), 16);
+  const g = parseInt(norm.slice(3, 5), 16);
+  const b = parseInt(norm.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.82;
+}
 
 const LEGACY_TEST_PRODUCT_SNIPPETS = [
   'kaise chal raha haj',
@@ -63,37 +176,246 @@ export function buildVariantId(size: string, color?: string): string {
   return `${slugPart(size || 'Free Size')}__${slugPart(color || 'Standard')}`;
 }
 
-export function getPrimaryColor(product: Pick<Product, 'color' | 'colors'>): string {
-  if (Array.isArray(product.colors) && product.colors.length > 0 && product.colors[0].trim()) {
-    return product.colors[0].trim();
-  }
-  if (product.color && product.color.trim()) {
-    return product.color.trim();
-  }
-  return 'Standard';
-}
-
-export function getProductColors(product: Pick<Product, 'color' | 'colors'>): string[] {
-  const list: string[] = [];
+/**
+ * Returns ALL colour options on a product (active + inactive), migrating legacy
+ * single/multi-colour products safely so existing data works without edits.
+ */
+export function getNormalizedColorOptions(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl'>
+): ProductColorOption[] {
   const seen = new Set<string>();
-  const push = (raw?: string) => {
-    const clean = (raw || '').trim();
+  const result: ProductColorOption[] = [];
+
+  if (Array.isArray(product.colorOptions) && product.colorOptions.length > 0) {
+    product.colorOptions.forEach((opt, idx) => {
+      const cleanName = (opt?.name || '').trim().slice(0, 60);
+      if (!cleanName) return;
+      const key = cleanName.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const priceVal =
+        typeof opt.price === 'number' && Number.isFinite(opt.price) && opt.price > 0
+          ? Math.round(opt.price)
+          : undefined;
+      result.push({
+        name: cleanName,
+        hex: normalizeHexColor(opt.hex, cleanName),
+        active: opt.active !== false,
+        ...(priceVal ? { price: priceVal } : {}),
+        ...(opt.imageUrl && opt.imageUrl.trim() && !opt.imageUrl.trim().startsWith('data:')
+          ? { imageUrl: opt.imageUrl.trim() }
+          : {}),
+        sortOrder: typeof opt.sortOrder === 'number' && Number.isFinite(opt.sortOrder) ? opt.sortOrder : idx,
+      });
+    });
+    if (result.length > 0) {
+      return result.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    }
+  }
+
+  const pushLegacy = (raw?: string) => {
+    const clean = (raw || '').trim().slice(0, 60);
     if (!clean) return;
     const key = clean.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    list.push(clean);
+    result.push({
+      name: clean,
+      hex: suggestColorHex(clean),
+      active: true,
+      sortOrder: result.length,
+    });
   };
   if (Array.isArray(product.colors)) {
-    product.colors.forEach(push);
+    product.colors.forEach(pushLegacy);
   }
-  if (list.length === 0 && product.color) {
-    push(product.color);
+  if (result.length === 0 && product.color) {
+    pushLegacy(product.color);
   }
-  if (list.length === 0) {
-    list.push('Standard');
+  if (result.length === 0) {
+    pushLegacy('Standard');
   }
-  return list;
+  return result;
+}
+
+/** Returns only customer-visible (active) colour options. */
+export function getActiveColorOptions(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl'>
+): ProductColorOption[] {
+  const all = getNormalizedColorOptions(product);
+  const active = all.filter((c) => c.active !== false);
+  return active;
+}
+
+export function getColorOptionByName(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl'>,
+  colorName?: string
+): ProductColorOption | null {
+  const target = (colorName || '').trim().toLowerCase();
+  if (!target) return null;
+  const all = getNormalizedColorOptions(product);
+  return all.find((c) => c.name.trim().toLowerCase() === target) || null;
+}
+
+export function getEffectiveColorPrice(
+  product: Pick<Product, 'price' | 'color' | 'colors' | 'colorOptions' | 'imageUrl'>,
+  colorName?: string
+): number {
+  const opt = getColorOptionByName(product, colorName);
+  if (opt && typeof opt.price === 'number' && Number.isFinite(opt.price) && opt.price > 0) {
+    return Math.round(opt.price);
+  }
+  return Math.round(Number(product.price) || 0);
+}
+
+export function getPrimaryColor(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl'>
+): string {
+  const active = getActiveColorOptions(product);
+  if (active.length > 0) return active[0].name;
+  const all = getNormalizedColorOptions(product);
+  if (all.length > 0) return all[0].name;
+  return 'Standard';
+}
+
+export function getProductColors(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl'>
+): string[] {
+  const active = getActiveColorOptions(product);
+  if (active.length > 0) return active.map((c) => c.name);
+  return [];
+}
+
+/**
+ * Total available stock for a specific colour across all sizes.
+ */
+export function getColorAvailableStock(product: Product, colorName: string): number {
+  if (!product.active || product.archived || product.manualOutOfStock) return 0;
+  const opt = getColorOptionByName(product, colorName);
+  if (opt && opt.active === false) return 0;
+  const target = (colorName || '').trim().toLowerCase();
+  const variants = getResolvedVariants(product);
+  const matched = variants.filter((v) => v.color.trim().toLowerCase() === target);
+  if (matched.length === 0) {
+    // Legacy single-colour fallback when variants don't match by name
+    const activeColors = getActiveColorOptions(product);
+    if (activeColors.length <= 1) {
+      return getProductAvailableStock(product);
+    }
+    return 0;
+  }
+  return matched.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
+}
+
+/**
+ * Picks the cover thumbnail URL for a given colour using:
+ * 1) First gallery photo tagged with that colour (sorted by sortOrder)
+ * 2) colour option's explicit imageUrl (if any)
+ * 3) Fallback product.imageUrl
+ */
+export function getColorThumbnail(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl' | 'imageUrls'>,
+  colorName: string,
+  galleryDocs?: ProductGalleryImage[]
+): string {
+  const target = (colorName || '').trim().toLowerCase();
+  if (Array.isArray(galleryDocs) && galleryDocs.length > 0 && target) {
+    const tagged = [...galleryDocs]
+      .filter((g) => (g.color || '').trim().toLowerCase() === target && g.imageUrl)
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    if (tagged.length > 0) {
+      return tagged[0].imageUrl;
+    }
+  }
+  const opt = getColorOptionByName(product, colorName);
+  if (opt?.imageUrl) return opt.imageUrl;
+  return product.imageUrl || (product.imageUrls?.[0] ?? '');
+}
+
+/**
+ * Returns the strictly isolated photo list for a single selected colour so images
+ * from different colours are NEVER mixed in the product gallery.
+ */
+export function getGalleryImagesForColor(
+  product: Pick<Product, 'color' | 'colors' | 'colorOptions' | 'imageUrl' | 'imageUrls'>,
+  selectedColor: string,
+  galleryDocs: ProductGalleryImage[] = []
+): string[] {
+  const target = (selectedColor || '').trim().toLowerCase();
+  const activeColors = getActiveColorOptions(product);
+  const allColors = getNormalizedColorOptions(product);
+  const isSingleColor = activeColors.length <= 1 && allColors.length <= 1;
+
+  const sortedDocs = [...galleryDocs]
+    .filter((g) => Boolean(g.imageUrl))
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+
+  const dedupe = (urls: string[]) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of urls) {
+      const u = (raw || '').trim();
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      out.push(u);
+    }
+    return out;
+  };
+
+  if (sortedDocs.length > 0) {
+    const exactColorDocs = target
+      ? sortedDocs.filter((g) => (g.color || '').trim().toLowerCase() === target)
+      : [];
+    const opt = getColorOptionByName(product, selectedColor);
+
+    if (exactColorDocs.length > 0) {
+      const urls = exactColorDocs.map((g) => g.imageUrl);
+      if (opt?.imageUrl && !urls.includes(opt.imageUrl)) {
+        urls.unshift(opt.imageUrl);
+      }
+      return dedupe(urls);
+    }
+
+    // If single-colour product, show all general/untagged photos + product images
+    if (isSingleColor) {
+      const combined = sortedDocs.map((g) => g.imageUrl);
+      if (product.imageUrl) combined.unshift(product.imageUrl);
+      if (Array.isArray(product.imageUrls)) combined.push(...product.imageUrls);
+      return dedupe(combined);
+    }
+
+    // Multi-colour product with no photos tagged to this colour yet:
+    // Use this colour's explicit imageUrl if set, otherwise fallback ONLY to untagged/general photos
+    // (NEVER leak another colour's tagged photos into this colour's gallery!).
+    if (opt?.imageUrl) {
+      return dedupe([opt.imageUrl]);
+    }
+    const knownOtherColorKeys = new Set(
+      allColors
+        .map((c) => c.name.trim().toLowerCase())
+        .filter((k) => k && k !== target)
+    );
+    const untaggedDocs = sortedDocs.filter((g) => {
+      const tag = (g.color || '').trim().toLowerCase();
+      return !tag || tag === 'standard' || !knownOtherColorKeys.has(tag);
+    });
+    if (untaggedDocs.length > 0) {
+      return dedupe(untaggedDocs.map((g) => g.imageUrl));
+    }
+    // Final fallback so the gallery is never completely blank on a freshly added colour
+    return product.imageUrl ? [product.imageUrl] : [];
+  }
+
+  // No subcollection gallery docs — use color option imageUrl (if set) or product imageUrls
+  const opt = getColorOptionByName(product, selectedColor);
+  if (!isSingleColor && opt?.imageUrl) {
+    return dedupe([opt.imageUrl]);
+  }
+  const base = [
+    ...(product.imageUrl ? [product.imageUrl] : []),
+    ...(Array.isArray(product.imageUrls) ? product.imageUrls : []),
+  ];
+  return dedupe(base);
 }
 
 export function buildDefaultVariants(
@@ -233,6 +555,18 @@ export function validateCartAgainstStock(
         requested: item.quantity,
         available: 0,
         message: `${item.name} is no longer available.`,
+      });
+      continue;
+    }
+    const colorOpt = getColorOptionByName(prod, color);
+    if (colorOpt && colorOpt.active === false) {
+      issues.push({
+        productId: item.productId,
+        size: item.size,
+        color,
+        requested: item.quantity,
+        available: 0,
+        message: `${item.name} (Colour: ${color}) is no longer available.`,
       });
       continue;
     }

@@ -163,6 +163,11 @@ export function GuestTrackOrderView({ onBack, onOpenLogin }: GuestTrackOrderView
                 <p className="text-xs text-[#5C564E] mt-0.5 tabular-nums">
                   {result.itemCount} item{result.itemCount > 1 ? 's' : ''} · {formatINR(result.total)} · {result.paymentMethod}
                 </p>
+                {result.itemsSummary && (
+                  <p className="text-xs text-[#111111] mt-1 font-medium">
+                    {result.itemsSummary}
+                  </p>
+                )}
               </div>
               <span className="px-2.5 py-1 bg-black text-[#DFBE6F] text-xs font-semibold">
                 {getOrderStatusLabel(result.status)}

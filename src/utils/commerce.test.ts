@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildOrderTrackingKey,
   buildWhatsAppOrderUrl,
+  buildWhatsAppProductUrl,
   calculateCartTotals,
   calculateCouponDiscount,
   calculateDiscountPercent,
@@ -531,5 +532,39 @@ test('formatFriendlyError reports exact failing collection path and auth state',
   assert.match(formatFriendlyError(makePermError('categories/new-cat', okAuth)), /category/i);
   assert.match(formatFriendlyError(makePermError('products/p1', okAuth)), /MRP \(≥ Price\)/i);
 });
+
+test('WhatsApp order and enquiry links clearly include Colour, Size, Qty, and price', () => {
+  const orderUrl = buildWhatsAppOrderUrl('9876543211', {
+    orderNumber: 'F612-2026-XYZ123',
+    customerName: 'Aarav',
+    phone: '9123456789',
+    address: 'MG Road',
+    city: 'Mumbai',
+    state: 'Maharashtra',
+    pincode: '400001',
+    paymentMethod: 'COD',
+    total: 300,
+    items: [
+      {
+        productId: 'p1',
+        sku: 'PL-1',
+        name: "Men's Polo T-Shirt",
+        size: 'L',
+        color: 'Brown',
+        price: 300,
+        quantity: 1,
+        imageUrl: '/b.jpg',
+      },
+    ],
+  });
+  const decoded = decodeURIComponent(orderUrl);
+  assert.match(decoded, /Men's Polo T-Shirt — Colour: Brown, Size: L, Qty: 1 — ₹300/);
+
+  const prodUrl = decodeURIComponent(
+    buildWhatsAppProductUrl('9876543211', "Men's Polo T-Shirt", 300, 'L', 'Brown')
+  );
+  assert.match(prodUrl, /Colour: Brown, Size: L/);
+});
+
 
 

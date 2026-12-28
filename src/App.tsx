@@ -63,14 +63,19 @@ import {
   buildVariantId,
   filterAndSortCatalog,
   getCartItemKey,
+  getColorOptionByName,
+  getColorThumbnail,
+  getEffectiveColorPrice,
   getPrimaryColor,
   getProductColors,
   getVariantAvailableStock,
+  suggestColorHex,
 } from './utils/inventory';
 import {
   buildCategoryPath,
   buildLegalPath,
   buildProductPath,
+  getProductSlug,
   matchCategoryBySlug,
   matchProductBySlug,
   parseRoute,
@@ -282,6 +287,17 @@ function FashionStoreApp() {
     if (route.view !== 'product') return null;
     return matchProductBySlug(products, route.productSlug);
   }, [route, products]);
+
+  // Redirect old product URLs (previousSlugs) smoothly to the current slug, preserving ?colour=
+  useEffect(() => {
+    if (route.view !== 'product' || !routedProduct || typeof window === 'undefined') return;
+    const canonicalSlug = getProductSlug(routedProduct);
+    if (route.productSlug.toLowerCase() !== canonicalSlug.toLowerCase()) {
+      const search = window.location.search || '';
+      window.history.replaceState({}, '', `/product/${canonicalSlug}${search}`);
+      setRoute({ view: 'product', productSlug: canonicalSlug });
+    }
+  }, [route, routedProduct]);
 
   // Dynamic client-side SEO meta & JSON-LD
   useEffect(() => {
@@ -587,9 +603,13 @@ function FashionStoreApp() {
     product: Product,
     size: string,
     color?: string,
-    quantity = 1
+    quantity = 1,
+    colorImageUrl?: string
   ): CartItem => {
     const chosenColor = (color || getPrimaryColor(product)).trim();
+    const colorOpt = getColorOptionByName(product, chosenColor);
+    const effectivePrice = getEffectiveColorPrice(product, chosenColor);
+    const chosenImage = colorImageUrl || getColorThumbnail(product, chosenColor) || product.imageUrl;
     const safeQty = Math.max(1, Math.min(20, Math.round(quantity)));
     return {
       productId: product.id,
@@ -599,11 +619,12 @@ function FashionStoreApp() {
       category: product.category,
       size,
       color: chosenColor,
+      colorHex: colorOpt?.hex || suggestColorHex(chosenColor),
       variantId: buildVariantId(size, chosenColor),
-      price: product.price,
-      mrp: product.mrp,
+      price: effectivePrice,
+      mrp: Math.max(product.mrp, effectivePrice),
       quantity: safeQty,
-      imageUrl: product.imageUrl,
+      imageUrl: chosenImage,
       ...(product.uploadedByAdminId ? { uploadedByAdminId: product.uploadedByAdminId } : {}),
       ...(product.uploadedByName ? { uploadedByName: product.uploadedByName } : {}),
       ...(product.uploadedByPhone ? { uploadedByPhone: product.uploadedByPhone } : {}),
@@ -614,12 +635,13 @@ function FashionStoreApp() {
     product: Product,
     size: string,
     color?: string,
-    quantity = 1
+    quantity = 1,
+    colorImageUrl?: string
   ) => {
     const chosenColor = (color || getPrimaryColor(product)).trim();
     const available = getVariantAvailableStock(product, size, chosenColor);
     if (available <= 0) {
-      showToast(`${product.name} (${size}) is currently out of stock`);
+      showToast(`${product.name} (${chosenColor}, ${size}) is currently out of stock`);
       return;
     }
     const targetKey = getCartItemKey({ productId: product.id, size, color: chosenColor });
@@ -627,11 +649,29 @@ function FashionStoreApp() {
       const idx = prev.findIndex((item) => getCartItemKey(item) === targetKey);
       if (idx >= 0) {
         const nextQty = Math.min(available, Math.min(20, prev[idx].quantity + quantity));
-        return prev.map((item, i) => (i === idx ? { ...item, quantity: nextQty } : item));
+        return prev.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                quantity: nextQty,
+                ...(colorImageUrl ? { imageUrl: colorImageUrl } : {}),
+              }
+            : item
+        );
       }
-      return [...prev, buildCartItem(product, size, chosenColor, Math.min(quantity, available))];
+      return [
+        ...prev,
+        buildCartItem(
+          product,
+          size,
+          chosenColor,
+          Math.min(quantity, available),
+          colorImageUrl
+        ),
+      ];
     });
-    showToast(`Added ${product.name} (${size}) to bag`);
+    const colourSuffix = chosenColor && chosenColor !== 'Standard' ? `${chosenColor}, ` : '';
+    showToast(`Added ${product.name} (${colourSuffix}${size}) to bag`);
   };
 
   // Guest checkout enabled — no sign-in wall for customers
@@ -639,7 +679,8 @@ function FashionStoreApp() {
     product: Product,
     size: string,
     color?: string,
-    quantity = 1
+    quantity = 1,
+    colorImageUrl?: string
   ) => {
     if (isAdmin) {
       navigatePath('/admin');
@@ -648,10 +689,16 @@ function FashionStoreApp() {
     const chosenColor = (color || getPrimaryColor(product)).trim();
     const available = getVariantAvailableStock(product, size, chosenColor);
     if (available <= 0) {
-      showToast(`${product.name} (${size}) is currently out of stock`);
+      showToast(`${product.name} (${chosenColor}, ${size}) is currently out of stock`);
       return;
     }
-    const item = buildCartItem(product, size, chosenColor, Math.min(quantity, available));
+    const item = buildCartItem(
+      product,
+      size,
+      chosenColor,
+      Math.min(quantity, available),
+      colorImageUrl
+    );
     setDirectBuyItem(item);
     setCartInitialStep('checkout');
     setCartOpen(true);

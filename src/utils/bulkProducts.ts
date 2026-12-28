@@ -48,6 +48,7 @@ export const BULK_TEMPLATE_COLUMNS = [
   // Images (URLs or Bulk Upload Filename Match Key)
   'Image URLs (comma separated)',
   'Image Match Key / Filenames',
+  'Colour Images (Brown: img1.jpg, img2.jpg | White: img3.jpg)',
   // Ownership & Strictly Private Admin-Only Fields
   'Uploaded By (partner1/partner2)',
   'Private Internal Notes',
@@ -104,6 +105,12 @@ export interface BulkProductRow {
   // Images
   imageUrls: string[];
   imageMatchKey: string;
+  /** Parsed colour-to-images mapping from Excel "Colour Images" column (URLs or filenames). */
+  colorImageMap: Record<string, string[]>;
+  /** Initial colour tag aligned 1:1 with imageUrls for URL-based imports. */
+  colorImageTags: string[];
+  /** Plain-English validation issues from the Colour Images column. */
+  colorImageErrors: string[];
   // Ownership & Private
   uploadedByAdminId: 'partner1' | 'partner2';
   costPrice: number;
@@ -166,6 +173,15 @@ const ALIAS_TARGET_MAP = {
     'image filename',
     'photo filenames',
     'match key',
+  ],
+  colourImages: [
+    'colour images (brown: img1.jpg, img2.jpg | white: img3.jpg)',
+    'color images (brown: img1.jpg, img2.jpg | white: img3.jpg)',
+    'colour images',
+    'color images',
+    'colour image map',
+    'color image map',
+    'variant images',
   ],
   uploadedByAdminId: ['uploaded by (partner1/partner2)', 'uploaded by', 'owner', 'admin owner'],
   costPrice: ['private cost price (inr)', 'cost price', 'cost price (inr)', 'private cost'],
@@ -303,6 +319,7 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     'Size | Chest | Length\nS | 38 | 26\nM | 40 | 27\nL | 42 | 28\nXL | 44 | 29',
     '',
     'EX-TS-001',
+    '',
     'partner1',
     'Example row — delete or replace before publishing',
     'own',
@@ -349,6 +366,7 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     '',
     '',
     'EX-KR-002',
+    'Rose Pink: EX-KR-002_rose_1.jpg | Ivory: EX-KR-002_ivory_1.jpg',
     'partner1',
     'Example row — delete or replace before publishing',
     'own',
@@ -382,7 +400,7 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
     ['Step 4', 'Additional Details shown in the expandable details table: Neck, Sleeve Length, Sleeve Styling, Pattern, Print Or Pattern Type, Net Quantity (N), Number of Pockets, Occasion, Hemline, Brand, Character, Generic Name, Country of Origin.'],
     ['Step 5 (Empty fields)', 'Any optional column you leave blank is cleanly hidden on the customer product page.'],
     ['Step 6 (Delivery)', 'Use Max Delivery Days (1–90) + Delivery Mode "auto" for rolling daily estimates, OR set Delivery Mode "manual" with Delivery Date (YYYY-MM-DD).'],
-    ['Step 7 (Adding Photos)', 'Three easy ways: (A) Paste public https:// image links into Image URLs (comma separated — no limit), OR (B) Leave URLs blank and Bulk Upload photos inside Admin — name files starting with SKU or Image Match Key, and optionally include the colour name (e.g. TS-001_red_1.jpg, TS-001_black_1.jpg) to auto-tag colour galleries, OR (C) Add photos manually on each row in the preview table before clicking Import.'],
+    ['Step 7 (Adding Photos & Colours)', 'List colours in "Colours (comma separated)" (e.g. Brown, White, Black, Maroon). To assign exact photos per colour, use "Colour Images" like: Brown: brown1.jpg, brown2.jpg | White: white1.jpg (works with both filenames AND full https:// links). Old Excel sheets without Colours/Colour Images still import as single-colour products.'],
     ['Step 8 (New Categories)', 'If you type a brand-new Category name in Excel, it is automatically created in Admin → Categories without a photo. Upload its category image manually anytime in Admin → Categories.'],
     ['Step 9 (Privacy)', 'Columns starting with "Private" (Internal Notes, Sourcing, Supplier Code/Link) are optional admin-only notes and are NEVER shown to customers.'],
     ['Step 10 (Safety)', 'Status defaults to "draft" so you can review everything before publishing. Every imported product automatically receives its own permanent Fashion 612 Product Code (F612-XXXXXX).'],
@@ -404,6 +422,69 @@ export function buildBulkTemplateWorkbook(categories: string[]): XLSX.WorkBook {
 export function downloadBulkTemplateExcel(categories: string[]): void {
   const wb = buildBulkTemplateWorkbook(categories);
   XLSX.writeFile(wb, BULK_TEMPLATE_FILENAME);
+}
+
+/**
+ * Parses an optional "Colour Images" cell formatted as:
+ * "Brown: img1.jpg, img2.jpg | White: img3.jpg"
+ * Supports both full https:// image URLs and local filenames (for bulk photo matching).
+ */
+export function parseColourImagesCell(
+  raw: unknown,
+  excelRow: number
+): { map: Record<string, string[]>; errors: string[] } {
+  const text = String(raw ?? '').trim();
+  const map: Record<string, string[]> = {};
+  const errors: string[] = [];
+  if (!text) return { map, errors };
+
+  const groups = text
+    .split(/[|\n]+/)
+    .map((g) => g.trim())
+    .filter(Boolean);
+
+  for (const group of groups) {
+    const colonIdx = group.indexOf(':');
+    if (colonIdx <= 0) {
+      errors.push(
+        `Row ${excelRow}: Colour Images entry "${group.slice(0, 50)}" is missing a colon. Use format "Brown: img1.jpg, img2.jpg | White: img3.jpg".`
+      );
+      continue;
+    }
+    const colorName = group.slice(0, colonIdx).trim().slice(0, 60);
+    const itemsRaw = group.slice(colonIdx + 1).trim();
+    if (!colorName) {
+      errors.push(`Row ${excelRow}: Missing colour name before ":" in Colour Images.`);
+      continue;
+    }
+    const tokens = itemsRaw
+      .split(/[,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      errors.push(`Row ${excelRow}, Colour "${colorName}": no images listed after ":".`);
+      continue;
+    }
+    const validTokens: string[] = [];
+    for (const tok of tokens) {
+      const looksLikeUrl = /^https?:\/\//i.test(tok) || tok.startsWith('//') || tok.startsWith('data:');
+      if (looksLikeUrl) {
+        if (isSafeImageUrl(tok)) {
+          validTokens.push(tok);
+        } else {
+          errors.push(`Row ${excelRow}, Colour "${colorName}": invalid image URL "${tok.slice(0, 60)}".`);
+        }
+      } else {
+        // Local filename reference (matched when admin uploads photos in Bulk Photo Upload)
+        validTokens.push(tok.slice(0, 160));
+      }
+    }
+    if (validTokens.length > 0) {
+      map[colorName] = [...(map[colorName] || []), ...validTokens];
+    }
+  }
+
+  return { map, errors };
 }
 
 /**
@@ -494,18 +575,51 @@ export function parseBulkSpreadsheet(
             .map((s) => [s.toLowerCase(), s])
         ).values()
       ).slice(0, MAX_PRODUCT_SIZES);
-      const colorTokens = Array.from(
+      const rawColorTokens = Array.from(
         new Map(
           splitTokens(mapped.colors)
             .map((c) => c.replace(/\s+/g, ' ').slice(0, 60))
             .filter(Boolean)
             .map((c) => [c.toLowerCase(), c])
         ).values()
-      ).slice(0, 12);
+      ).slice(0, 16);
 
-      const imageUrls = splitTokens(mapped.imageUrls, /[\s,;\n]+/)
+      const parsedColourImages = parseColourImagesCell(mapped.colourImages, r + 1);
+      const colorTokenMap = new Map<string, string>();
+      rawColorTokens.forEach((c) => colorTokenMap.set(c.toLowerCase(), c));
+      Object.keys(parsedColourImages.map).forEach((c) => {
+        if (!colorTokenMap.has(c.toLowerCase()) && colorTokenMap.size < 16) {
+          colorTokenMap.set(c.toLowerCase(), c);
+        }
+      });
+      const colorTokens = Array.from(colorTokenMap.values());
+
+      const baseImageUrls = splitTokens(mapped.imageUrls, /[\s,;\n]+/)
         .map((u) => u.trim())
         .filter((u) => isSafeImageUrl(u));
+      const imageUrls: string[] = [];
+      const imageUrlSeen = new Set<string>();
+      const colorImageTags: string[] = [];
+
+      // First add URL-based entries from Colour Images so they stay tagged to their exact colour
+      for (const [colName, entries] of Object.entries(parsedColourImages.map)) {
+        for (const entry of entries) {
+          if (isSafeImageUrl(entry) && !imageUrlSeen.has(entry)) {
+            imageUrlSeen.add(entry);
+            imageUrls.push(entry);
+            colorImageTags.push(colName);
+          }
+        }
+      }
+      // Then add any remaining general Image URLs (auto-tagged if single colour)
+      const fallbackSingleColor = colorTokens.length === 1 ? colorTokens[0] : '';
+      for (const u of baseImageUrls) {
+        if (!imageUrlSeen.has(u)) {
+          imageUrlSeen.add(u);
+          imageUrls.push(u);
+          colorImageTags.push(fallbackSingleColor);
+        }
+      }
 
       const deliveryModeRaw = String(mapped.deliveryMode ?? '').trim().toLowerCase();
       const deliveryDate = parseExcelDateToIso(mapped.deliveryDate);
@@ -576,6 +690,9 @@ export function parseBulkSpreadsheet(
         sizeChart: String(mapped.sizeChart ?? '').trim().slice(0, 1500),
         imageUrls,
         imageMatchKey: matchKey,
+        colorImageMap: parsedColourImages.map,
+        colorImageTags,
+        colorImageErrors: parsedColourImages.errors,
         uploadedByAdminId,
         costPrice,
         internalNotes: cleanStr(mapped.internalNotes, 500),
@@ -630,7 +747,10 @@ export function validateBulkRow(
     errors.push('Stock Qty must be 0–1,00,000.');
   }
   if (row.deliveryMode === 'manual' && row.deliveryDate && !isValidIsoDate(row.deliveryDate)) {
-    errors.push('Delivery Date must be YYYY-MM-DD.');
+    errors.push(`Row ${row.excelRow}: Delivery Date must be YYYY-MM-DD.`);
+  }
+  if (Array.isArray(row.colorImageErrors) && row.colorImageErrors.length > 0) {
+    errors.push(...row.colorImageErrors);
   }
 
   const validImages = row.imageUrls.filter((u) => isSafeImageUrl(u));
@@ -666,7 +786,11 @@ function normalizeMatchToken(raw: string): string {
  */
 export function matchBulkPhotosToRows(
   fileNames: string[],
-  rows: Pick<BulkProductRow, 'rowId' | 'sku' | 'name' | 'imageMatchKey'>[]
+  rows: Array<
+    Pick<BulkProductRow, 'rowId' | 'sku' | 'name' | 'imageMatchKey'> & {
+      colorImageMap?: Record<string, string[]>;
+    }
+  >
 ): {
   matches: Record<string, number[]>;
   unmatchedIndices: number[];
@@ -680,31 +804,51 @@ export function matchBulkPhotosToRows(
     const fileNorm = normalizeMatchToken(rawName);
     let matchedRowId: string | null = null;
 
-    // 1. Explicit exact filename or key in imageMatchKey
+    // 0. Exact match from Excel "Colour Images" column (e.g. "Brown: brown-front.jpg")
     for (const row of rows) {
-      if (!row.imageMatchKey) continue;
-      const keys = splitTokens(row.imageMatchKey, /[,;\n]+/).map((k) => k.trim());
-      for (const k of keys) {
-        const kLower = k.toLowerCase();
-        const kNoExt = stripFileExt(k);
-        const kNorm = normalizeMatchToken(k);
-        if (
-          kLower === baseLower ||
-          kNoExt === baseNoExt ||
-          (kNorm.length >= 2 &&
-            (fileNorm === kNorm ||
-              fileNorm.startsWith(`${kNorm}-`) ||
-              fileNorm.startsWith(`${kNorm}_`)))
-        ) {
-          matchedRowId = row.rowId;
-          break;
+      if (!row.colorImageMap) continue;
+      for (const entries of Object.values(row.colorImageMap)) {
+        for (const entry of entries) {
+          if (/^https?:\/\//i.test(entry)) continue;
+          const eLower = entry.trim().toLowerCase();
+          const eNoExt = stripFileExt(entry);
+          if (eLower === baseLower || (eNoExt.length >= 2 && eNoExt === baseNoExt)) {
+            matchedRowId = row.rowId;
+            break;
+          }
         }
-        if (kNorm.length >= 2 && baseNoExt.startsWith(`${kNoExt}_`)) {
-          matchedRowId = row.rowId;
-          break;
-        }
+        if (matchedRowId) break;
       }
       if (matchedRowId) break;
+    }
+
+    // 1. Explicit exact filename or key in imageMatchKey
+    if (!matchedRowId) {
+      for (const row of rows) {
+        if (!row.imageMatchKey) continue;
+        const keys = splitTokens(row.imageMatchKey, /[,;\n]+/).map((k) => k.trim());
+        for (const k of keys) {
+          const kLower = k.toLowerCase();
+          const kNoExt = stripFileExt(k);
+          const kNorm = normalizeMatchToken(k);
+          if (
+            kLower === baseLower ||
+            kNoExt === baseNoExt ||
+            (kNorm.length >= 2 &&
+              (fileNorm === kNorm ||
+                fileNorm.startsWith(`${kNorm}-`) ||
+                fileNorm.startsWith(`${kNorm}_`)))
+          ) {
+            matchedRowId = row.rowId;
+            break;
+          }
+          if (kNorm.length >= 2 && baseNoExt.startsWith(`${kNoExt}_`)) {
+            matchedRowId = row.rowId;
+            break;
+          }
+        }
+        if (matchedRowId) break;
+      }
     }
 
     // 2. Match against SKU (prefer longest matching SKU so TS-010 beats TS-01)
@@ -756,8 +900,26 @@ export function matchBulkPhotosToRows(
  */
 export function detectPhotoColorFromFileName(
   fileName: string,
-  rowColors: string[]
+  rowColors: string[],
+  colorImageMap?: Record<string, string[]>
 ): string {
+  // Check explicit Colour Images filename map first (exact or stem match)
+  if (colorImageMap) {
+    const fLower = fileName.trim().toLowerCase();
+    const fStem = stripFileExt(fileName);
+    for (const [colName, entries] of Object.entries(colorImageMap)) {
+      for (const entry of entries) {
+        if (/^https?:\/\//i.test(entry)) continue;
+        if (
+          entry.trim().toLowerCase() === fLower ||
+          (fStem.length >= 2 && stripFileExt(entry) === fStem)
+        ) {
+          return colName.trim();
+        }
+      }
+    }
+  }
+
   const cleanColors = rowColors
     .map((c) => c.trim())
     .filter((c) => c && c.toLowerCase() !== 'standard');

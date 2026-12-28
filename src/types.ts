@@ -81,6 +81,18 @@ export interface ProductGalleryImage {
   createdAt?: unknown;
 }
 
+/** Per-colour variant metadata stored directly on /products/{productId}. */
+export interface ProductColorOption {
+  name: string;
+  hex: string;
+  active: boolean;
+  /** Optional colour-specific selling price override (uses product.price when omitted/0). */
+  price?: number;
+  /** Optional main image URL (https:// only; base64 gallery images live in /gallery subcollection). */
+  imageUrl?: string;
+  sortOrder?: number;
+}
+
 export interface Product {
   id: string;
   /** Clean URL slug for /product/<slug>. */
@@ -121,6 +133,8 @@ export interface Product {
   countryOfOrigin?: string;
   color?: string;
   colors?: string[];
+  colorOptions?: ProductColorOption[];
+  previousSlugs?: string[];
   price: number;
   mrp: number;
   /** Aggregate available stock mirrored for quick storefront reads. */
@@ -214,6 +228,7 @@ export interface CartItem {
   category: ProductCategory;
   size: string;
   color?: string;
+  colorHex?: string;
   variantId?: string;
   price: number;
   mrp: number;
@@ -231,6 +246,7 @@ export interface OrderItem {
   name: string;
   size: string;
   color?: string;
+  colorHex?: string;
   variantId?: string;
   price: number;
   quantity: number;
@@ -289,6 +305,7 @@ export interface OrderTrackingRecord {
   paymentMethod: PaymentMethod;
   total: number;
   itemCount: number;
+  itemsSummary?: string;
   city: string;
   state: string;
   updatedAt?: unknown;

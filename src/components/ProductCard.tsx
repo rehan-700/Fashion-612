@@ -2,7 +2,12 @@ import { Heart, Star } from 'lucide-react';
 import { useState } from 'react';
 import { Product } from '../types';
 import { calculateDiscountPercent, formatINR } from '../utils/commerce';
-import { getProductAvailableStock, getProductColors, isLowStock } from '../utils/inventory';
+import {
+  getActiveColorOptions,
+  getProductAvailableStock,
+  isLightSwatchHex,
+  isLowStock,
+} from '../utils/inventory';
 
 interface ProductCardProps {
   product: Product;
@@ -26,7 +31,7 @@ export function ProductCard({
   const availableStock = getProductAvailableStock(product);
   const outOfStock = availableStock <= 0;
   const lowStock = isLowStock(availableStock);
-  const colors = getProductColors(product);
+  const activeColors = getActiveColorOptions(product);
   const ratingVal = product.ratingAvg ?? 0;
   const ratingCount = product.ratingCount ?? 0;
   const publicCode = product.productCode || product.sku;
@@ -108,7 +113,23 @@ export function ProductCard({
 
         <div className="flex items-center justify-between gap-2 text-[10px] text-[#787168] font-mono mb-1">
           <span className="truncate">{publicCode}</span>
-          {colors.length > 1 && <span className="font-sans">{colors.length} colours</span>}
+          {activeColors.length > 1 && (
+            <span className="inline-flex items-center gap-1 font-sans shrink-0">
+              <span className="inline-flex items-center -space-x-1" aria-hidden="true">
+                {activeColors.slice(0, 4).map((opt) => (
+                  <span
+                    key={opt.name}
+                    title={opt.name}
+                    className={`w-2.5 h-2.5 rounded-full border ${
+                      isLightSwatchHex(opt.hex) ? 'border-[#BDB5A8]' : 'border-white'
+                    }`}
+                    style={{ backgroundColor: opt.hex }}
+                  />
+                ))}
+              </span>
+              <span>{activeColors.length} colours</span>
+            </span>
+          )}
         </div>
 
         <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">

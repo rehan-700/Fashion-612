@@ -36,8 +36,27 @@ export function getCategorySlug(category: string): string {
   return slugifyRoutePart(category) || 'all';
 }
 
-export function buildProductPath(product: Pick<Product, 'id' | 'name' | 'slug'>): string {
-  return `/product/${getProductSlug(product)}`;
+export function parseColorFromSearch(search: string): string {
+  if (!search) return '';
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+    return (params.get('colour') || params.get('color') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function buildProductPath(
+  product: Pick<Product, 'id' | 'name' | 'slug'>,
+  color?: string
+): string {
+  const base = `/product/${getProductSlug(product)}`;
+  const cleanColor = (color || '').trim();
+  if (!cleanColor || cleanColor.toLowerCase() === 'standard') {
+    return base;
+  }
+  const colorSlug = slugifyRoutePart(cleanColor);
+  return colorSlug ? `${base}?colour=${encodeURIComponent(colorSlug)}` : base;
 }
 
 export function buildCategoryPath(category: string): string {
@@ -71,6 +90,12 @@ export function matchProductBySlug(products: Product[], slug: string): Product |
   if (!target) return null;
   const bySlug = products.find((p) => p.slug && slugifyRoutePart(p.slug) === target);
   if (bySlug) return bySlug;
+  const byPreviousSlug = products.find(
+    (p) =>
+      Array.isArray(p.previousSlugs) &&
+      p.previousSlugs.some((prev) => slugifyRoutePart(prev) === target)
+  );
+  if (byPreviousSlug) return byPreviousSlug;
   const byName = products.find((p) => slugifyRoutePart(p.name) === target);
   if (byName) return byName;
   const byId = products.find((p) => slugifyRoutePart(p.id) === target);

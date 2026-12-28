@@ -36,7 +36,9 @@ import {
 import {
   formatOrderAddress,
   getOrderStatusLabel,
+  isLightSwatchHex,
   isProductPurchasable,
+  suggestColorHex,
 } from '../utils/inventory';
 import {
   cancelCustomerOrder,
@@ -726,12 +728,25 @@ export function AccountView({
                             <p className="text-sm font-medium text-[#111111] truncate">
                               {item.name}
                             </p>
-                            <p className="text-xs text-[#5C564E] tabular-nums">
+                            <p className="text-xs text-[#5C564E] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
                               {item.productCode ? (
-                                <span className="font-mono mr-1.5">{item.productCode}</span>
+                                <span className="font-mono">{item.productCode}</span>
                               ) : null}
-                              Size: {item.size}
-                              {item.color && item.color !== 'Standard' ? ` · ${item.color}` : ''} · Qty: {item.quantity}
+                              {item.color && item.color !== 'Standard' && (
+                                <span className="inline-flex items-center gap-1 text-[#111111] font-medium">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                                      isLightSwatchHex(item.colorHex || suggestColorHex(item.color))
+                                        ? 'border-[#BDB5A8]'
+                                        : 'border-black/15'
+                                    }`}
+                                    style={{ backgroundColor: item.colorHex || suggestColorHex(item.color) }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>Colour: {item.color}</span>
+                                </span>
+                              )}
+                              <span>Size: {item.size} · Qty: {item.quantity}</span>
                             </p>
                           </div>
                           <span className="text-sm font-semibold text-[#111111] tabular-nums">

@@ -8,6 +8,7 @@ import {
   findNewCategories,
   matchBulkPhotosToRows,
   parseBulkSpreadsheet,
+  parseColourImagesCell,
   validateBulkRow,
 } from './bulkProducts';
 
@@ -154,3 +155,52 @@ test('findNewCategories returns deduplicated normalized names missing from known
   );
   assert.deepEqual(found, ['Dupattas', 'Anarkali Sets', 'Kids Wear']);
 });
+
+test('parseColourImagesCell parses URLs and filenames and emits plain-English row/colour errors', () => {
+  const ok = parseColourImagesCell(
+    'Brown: brown1.jpg, https://example.com/b2.jpg | White: white1.jpg',
+    4
+  );
+  assert.equal(ok.errors.length, 0);
+  assert.deepEqual(ok.map.Brown, ['brown1.jpg', 'https://example.com/b2.jpg']);
+  assert.deepEqual(ok.map.White, ['white1.jpg']);
+
+  const bad = parseColourImagesCell('Brown: https:// | InvalidEntryNoColon', 7);
+  assert.equal(bad.errors.length, 2);
+  assert.match(bad.errors[0], /Row 7.*Brown/i);
+  assert.match(bad.errors[1], /Row 7/i);
+
+  // Explicit filename map takes precedence in matchBulkPhotosToRows & detectPhotoColorFromFileName
+  const rows = [
+    {
+      rowId: 'polo',
+      sku: 'PL-01',
+      name: 'Polo Tee',
+      imageMatchKey: '',
+      colorImageMap: ok.map,
+    },
+  ];
+  const matched = matchBulkPhotosToRows(['white1.jpg', 'brown1.jpg', 'other.jpg'], rows);
+  assert.deepEqual(matched.matches.polo, [0, 1]);
+  assert.deepEqual(matched.unmatchedIndices, [2]);
+  assert.equal(detectPhotoColorFromFileName('white1.jpg', ['Brown', 'White'], ok.map), 'White');
+});
+
+test('parseBulkSpreadsheet imports Colour Images URLs tagged to their exact colour and handles legacy sheets without Colours', () => {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Product Name *', 'Category *', 'Selling Price (INR) *', 'MRP (INR)', 'Colours (comma separated)', 'Colour Images (Brown: img1.jpg, img2.jpg | White: img3.jpg)'],
+    ['Polo Tee', 'Menswear', '300', '599', 'Brown, White', 'Brown: https://example.com/b1.jpg | White: https://example.com/w1.jpg'],
+    ['Legacy Scarf', 'Dupattas', '199', '399', '', ''],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsed = parseBulkSpreadsheet(buf);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.rows.length, 2);
+  assert.deepEqual(parsed.rows[0].imageUrls, ['https://example.com/b1.jpg', 'https://example.com/w1.jpg']);
+  assert.deepEqual(parsed.rows[0].colorImageTags, ['Brown', 'White']);
+  assert.deepEqual(parsed.rows[1].colors, ['Standard']);
+});
+

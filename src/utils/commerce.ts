@@ -430,7 +430,7 @@ export function buildWhatsAppOrderUrl(
     `Items:`,
     ...order.items.map(
       (i) =>
-        `- ${i.name} (${i.size}${i.color ? `, ${i.color}` : ''}) x${i.quantity} = ${formatINR(i.price * i.quantity)}`
+        `- ${i.name} — Colour: ${i.color || 'Standard'}, Size: ${i.size}, Qty: ${i.quantity} — ${formatINR(i.price * i.quantity)}`
     ),
     ``,
     `Total: ${formatINR(order.total)}`,
@@ -443,11 +443,13 @@ export function buildWhatsAppProductUrl(
   whatsappNumber: string,
   productName: string,
   price: number,
-  size: string
+  size: string,
+  color?: string
 ): string {
   const digits = formatWhatsAppDigits(whatsappNumber);
   if (!digits) return '';
-  const msg = `Hi Fashion 612! I'm interested in *${productName}* (${formatINR(price)}, Size: ${size}). Is it available?`;
+  const colourPart = color && color.trim() ? `Colour: ${color.trim()}, ` : '';
+  const msg = `Hi Fashion 612! I'm interested in *${productName}* (${formatINR(price)}, ${colourPart}Size: ${size}). Is it available?`;
   return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
 }
 

@@ -73,12 +73,17 @@ import {
   buildVariantId,
   computeVariantAvailable,
   formatProductCode,
+  getColorOptionByName,
+  getEffectiveColorPrice,
+  getNormalizedColorOptions,
   getPrimaryColor,
   getProductColors,
   getProductStatus,
   isCustomerVisibleProduct,
+  normalizeHexColor,
   planOrderInventoryTransition,
   stripPrivateProductFields,
+  suggestColorHex,
 } from '../utils/inventory';
 import { slugifyRoutePart } from '../utils/router';
 
@@ -809,7 +814,35 @@ export async function saveProductAdmin(
     ).values()
   ).slice(0, MAX_PRODUCT_SIZES);
   const cleanSizes = normalizedSizes.length > 0 ? normalizedSizes : ['Free Size'];
-  const cleanColors = getProductColors(product).slice(0, 12);
+  const normalizedColorOptions = getNormalizedColorOptions(product)
+    .slice(0, 16)
+    .map((opt, idx) => {
+      const cleanImg = (opt.imageUrl || '').trim();
+      const safeOptImg =
+        cleanImg && !cleanImg.startsWith('data:') && isSafeImageUrl(cleanImg)
+          ? cleanImg.slice(0, 1000)
+          : undefined;
+      const cleanOverride =
+        typeof opt.price === 'number' && Number.isFinite(opt.price) && opt.price > 0
+          ? Math.min(500000, Math.round(opt.price))
+          : undefined;
+      return {
+        name: opt.name.trim().slice(0, 60),
+        hex: normalizeHexColor(opt.hex, opt.name),
+        active: opt.active !== false,
+        sortOrder: idx,
+        ...(cleanOverride ? { price: cleanOverride } : {}),
+        ...(safeOptImg ? { imageUrl: safeOptImg } : {}),
+      };
+    });
+  const activeColorNames = normalizedColorOptions
+    .filter((c) => c.active !== false)
+    .map((c) => c.name);
+  const cleanColors = (
+    activeColorNames.length > 0
+      ? activeColorNames
+      : normalizedColorOptions.map((c) => c.name)
+  ).slice(0, 16);
   const normalizedVariants: ProductVariant[] = (
     Array.isArray(product.variants) && product.variants.length > 0
       ? product.variants
@@ -901,6 +934,19 @@ export async function saveProductAdmin(
         : 'draft';
     const isLive = resolvedStatus === 'published' && !product.archived;
     const computedSlug = slugifyRoutePart(product.slug || product.name) || slugifyRoutePart(product.id) || 'product';
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Partial<Product>) : {};
+    const prevSlugList = Array.isArray(existingData.previousSlugs)
+      ? [...existingData.previousSlugs.map((s) => slugifyRoutePart(String(s || ''))).filter(Boolean)]
+      : Array.isArray(product.previousSlugs)
+      ? [...product.previousSlugs.map((s) => slugifyRoutePart(String(s || ''))).filter(Boolean)]
+      : [];
+    const oldSlug = existingData.slug ? slugifyRoutePart(existingData.slug) : '';
+    if (oldSlug && oldSlug !== computedSlug && !prevSlugList.includes(oldSlug)) {
+      prevSlugList.unshift(oldSlug);
+    }
+    const cleanPreviousSlugs = Array.from(new Set(prevSlugList))
+      .filter((s) => s && s !== computedSlug)
+      .slice(0, 10);
     const shouldOmitDupBase64 = safeImg.startsWith('data:image/') && validGallery.length === 1;
 
     failPath = path;
@@ -908,6 +954,7 @@ export async function saveProductAdmin(
     const basePayload: Record<string, unknown> = {
       id: product.id,
       slug: computedSlug.slice(0, 80),
+      ...(cleanPreviousSlugs.length > 0 ? { previousSlugs: cleanPreviousSlugs } : {}),
       productCode: assignedCode,
       sku: cleanSkuVal,
       name: cleanNameVal,
@@ -942,6 +989,7 @@ export async function saveProductAdmin(
       countryOfOrigin: (product.countryOfOrigin || '').trim().slice(0, 80),
       color: cleanColors[0] || '',
       colors: cleanColors,
+      colorOptions: normalizedColorOptions,
       badge: (product.badge || '').trim().slice(0, 32),
       price: cleanPriceVal,
       mrp: cleanMrpVal,
@@ -982,8 +1030,8 @@ export async function saveProductAdmin(
     if (safeDesc.length < 2 || safeDesc.length > 1500) {
       throw new Error('Description must be 2–1500 characters.');
     }
-    if (cleanColors.length < 1 || cleanColors.length > 12) {
-      throw new Error('At least 1 colour (max 12) is required.');
+    if (cleanColors.length < 1 || cleanColors.length > 16) {
+      throw new Error('At least 1 colour (max 16) is required.');
     }
     if (cleanSizes.length < 1 || cleanSizes.length > 20 || !cleanSizes[0]) {
       throw new Error('At least 1 size (max 20) is required.');
@@ -1644,13 +1692,19 @@ export async function createCustomerOrder(
         let ownerName = item.uploadedByName;
         let ownerPhone = item.uploadedByPhone;
 
+        let chosenColorHex = item.colorHex || suggestColorHex(chosenColor);
         if (prodSnap.exists()) {
           const pData = prodSnap.data() as Product;
           if (!pData.active || pData.archived || pData.manualOutOfStock || getProductStatus(pData) !== 'published') {
             throw new Error(`"${pData.name}" is currently unavailable or out of stock.`);
           }
-          // Re-verify price authoritatively from Firestore
-          unitPrice = Math.round(Number(pData.price) || unitPrice);
+          const colorOpt = getColorOptionByName(pData, chosenColor);
+          if (colorOpt && colorOpt.active === false) {
+            throw new Error(`"${pData.name}" (Colour: ${chosenColor}) is currently unavailable.`);
+          }
+          // Re-verify price authoritatively from Firestore (respecting per-colour price override)
+          unitPrice = getEffectiveColorPrice(pData, chosenColor) || unitPrice;
+          chosenColorHex = colorOpt?.hex || suggestColorHex(chosenColor);
           prodCode = pData.productCode || prodCode;
           ownerId = pData.uploadedByAdminId || ownerId;
           ownerName = pData.uploadedByName || ownerName;
@@ -1714,6 +1768,7 @@ export async function createCustomerOrder(
           name: item.name,
           size: item.size,
           color: chosenColor,
+          colorHex: chosenColorHex,
           variantId,
           price: unitPrice,
           quantity: qty,
@@ -1815,6 +1870,10 @@ export async function createCustomerOrder(
 
       // Sync minimal non-PII public lookup doc for guest/self order tracking
       if (lookupKey) {
+        const itemsSummary = sanitizedItems
+          .map((i) => `${String(i.name || '').slice(0, 40)} (${String(i.color || 'Standard')}, ${String(i.size || '')}) x${Number(i.quantity || 1)}`)
+          .join(' • ')
+          .slice(0, 300);
         tx.set(doc(db, 'orderTracking', lookupKey), {
           orderNumber: orderData.orderNumber.slice(0, 32),
           trackingId,
@@ -1822,6 +1881,7 @@ export async function createCustomerOrder(
           paymentMethod,
           total: Math.round(authTotal),
           itemCount: sanitizedItems.reduce((sum, i) => sum + Number(i.quantity || 1), 0),
+          itemsSummary,
           city: orderData.city.trim().slice(0, 80),
           state: orderData.state.trim().slice(0, 80),
           updatedAt: serverTimestamp(),
@@ -2023,6 +2083,10 @@ export async function updateOrderAdmin(
 
       const lookupKey = buildOrderTrackingKey(existingOrder.orderNumber, existingOrder.phone);
       if (lookupKey) {
+        const itemsSummary = (existingOrder.items || [])
+          .map((i) => `${String(i.name || '').slice(0, 40)} (${String(i.color || 'Standard')}, ${String(i.size || '')}) x${Number(i.quantity || 1)}`)
+          .join(' • ')
+          .slice(0, 300);
         tx.set(doc(db, 'orderTracking', lookupKey), {
           orderNumber: existingOrder.orderNumber.slice(0, 32),
           trackingId: (updates.trackingId ?? existingOrder.trackingId ?? '').trim().slice(0, 64),
@@ -2031,6 +2095,7 @@ export async function updateOrderAdmin(
           paymentMethod: existingOrder.paymentMethod,
           total: Math.round(existingOrder.total),
           itemCount: (existingOrder.items || []).reduce((sum, i) => sum + Number(i.quantity || 1), 0),
+          itemsSummary,
           city: existingOrder.city.slice(0, 80),
           state: existingOrder.state.slice(0, 80),
           updatedAt: serverTimestamp(),

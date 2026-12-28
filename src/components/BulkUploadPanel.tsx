@@ -26,7 +26,7 @@ import {
 } from '../utils/bulkProducts';
 import { compressGalleryImages } from '../utils/imageUpload';
 import { formatFriendlyError, formatINR, slugifyProductId } from '../utils/commerce';
-import { buildDefaultVariants } from '../utils/inventory';
+import { buildDefaultVariants, suggestColorHex } from '../utils/inventory';
 import {
   ensureCategoriesExistAdmin,
   saveProductAdmin,
@@ -133,7 +133,13 @@ export function BulkUploadPanel({
       }
       setFileName(file.name);
       setRows(parsed.rows);
-      setRowPhotoColors({});
+      const initialTags: Record<string, string[]> = {};
+      parsed.rows.forEach((r) => {
+        if (r.colorImageTags?.some(Boolean)) {
+          initialTags[r.rowId] = r.colorImageTags;
+        }
+      });
+      setRowPhotoColors(initialTags);
       setUnmappedHeaders(parsed.unmappedHeaders);
     } catch {
       setParseError('Could not read the selected file. Please try again with a valid .xlsx or .csv file.');
@@ -162,7 +168,7 @@ export function BulkUploadPanel({
       const { dataUrls, errors } = await compressGalleryImages(files);
       if (dataUrls.length > 0) {
         const detectedColors = files.slice(0, dataUrls.length).map((f) =>
-          detectPhotoColorFromFileName(f.name, target.colors)
+          detectPhotoColorFromFileName(f.name, target.colors, target.colorImageMap)
         );
         updateRow(rowId, {
           imageUrls: [...target.imageUrls, ...dataUrls],
@@ -233,7 +239,7 @@ export function BulkUploadPanel({
         const { dataUrls } = await compressGalleryImages(rowFiles);
         if (dataUrls.length > 0) {
           const detected = rowFiles.slice(0, dataUrls.length).map((f) =>
-            detectPhotoColorFromFileName(f.name, row.colors)
+            detectPhotoColorFromFileName(f.name, row.colors, row.colorImageMap)
           );
           const existingColors = rowPhotoColors[rowId] || row.imageUrls.map(() => '');
           updatedMap.set(rowId, [...row.imageUrls, ...dataUrls]);
@@ -368,6 +374,12 @@ export function BulkUploadPanel({
             sizeChart: row.sizeChart,
             color: row.colors[0] === 'Standard' ? '' : row.colors[0],
             colors: row.colors,
+            colorOptions: row.colors.map((c, idx) => ({
+              name: c,
+              hex: suggestColorHex(c),
+              active: true,
+              sortOrder: idx,
+            })),
             price: row.price,
             mrp: Math.max(row.price, row.mrp),
             stock: row.stock,

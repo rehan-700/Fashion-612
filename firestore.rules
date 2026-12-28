@@ -71,7 +71,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'slug', 'productCode', 'sku', 'name', 'category', 'description', 'fabric', 'care',
           'sizeChart', 'packContents', 'dispatchTime', 'maxDeliveryDays', 'deliveryMode', 'deliveryDate',
-          'returnPolicy', 'color', 'colors',
+          'returnPolicy', 'color', 'colors', 'colorOptions', 'previousSlugs',
           'fitShape', 'length', 'neck', 'sleeveLength', 'sleeveStyling',
           'pattern', 'printOrPatternType', 'netQuantity', 'numberOfPockets',
           'occasion', 'hemline', 'brand', 'character', 'genericName', 'countryOfOrigin',
@@ -87,6 +87,8 @@ service cloud.firestore {
         && data.mrp is number && data.mrp >= data.price && data.mrp <= 1000000
         && data.stock is number && data.stock >= 0 && data.stock <= 100000
         && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 20
+        && (!( 'colorOptions' in data ) || (data.colorOptions is list && data.colorOptions.size() <= 16))
+        && (!( 'previousSlugs' in data ) || (data.previousSlugs is list && data.previousSlugs.size() <= 10))
         && (!( 'status' in data ) || data.status in ['draft', 'published', 'hidden'])
         && (!( 'uploadedByAdminId' in data ) || data.uploadedByAdminId in ['partner1', 'partner2'])
         && (!( 'deliveryMode' in data ) || data.deliveryMode in ['auto', 'manual'])
@@ -293,7 +295,7 @@ service cloud.firestore {
           'orderNumber', 'status', 'paymentMethod', 'total', 'itemCount', 'city', 'state', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'orderNumber', 'trackingId', 'courierName', 'status', 'paymentMethod', 'total', 'itemCount', 'city', 'state', 'updatedAt'
+          'orderNumber', 'trackingId', 'courierName', 'status', 'paymentMethod', 'total', 'itemCount', 'itemsSummary', 'city', 'state', 'updatedAt'
         ])
         && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 32
         && isValidOptionalString(data, 'trackingId', 64)
@@ -302,6 +304,7 @@ service cloud.firestore {
         && data.paymentMethod is string && data.paymentMethod in ['COD', 'UPI', 'RAZORPAY']
         && data.total is number && data.total >= 0 && data.total <= 5000000
         && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 600
+        && isValidOptionalString(data, 'itemsSummary', 300)
         && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
         && data.state is string && data.state.size() >= 2 && data.state.size() <= 80
         && data.updatedAt is timestamp;

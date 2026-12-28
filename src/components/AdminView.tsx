@@ -52,6 +52,7 @@ import {
   PaymentStatus,
   Product,
   ProductCategory,
+  ProductColorOption,
   ProductCost,
   ProductStatus,
   ProductVariant,
@@ -89,14 +90,19 @@ import {
 } from '../utils/commerce';
 import {
   buildDefaultVariants,
+  buildVariantId,
   computeVariantAvailable,
+  getNormalizedColorOptions,
   getOrderStatusLabel,
   getProductColors,
   getProductStatus,
   getResolvedVariants,
   isLegacyTestProduct,
+  isLightSwatchHex,
   isLowStock,
   isRevenueEligibleOrder,
+  normalizeHexColor,
+  suggestColorHex,
 } from '../utils/inventory';
 import { getRazorpayGatewayStatus } from '../utils/payment';
 import {
@@ -283,6 +289,9 @@ export function AdminView({
   const [prodOrigin, setProdOrigin] = useState('');
   const [prodColor, setProdColor] = useState('');
   const [prodColorsText, setProdColorsText] = useState('');
+  const [prodColorOptions, setProdColorOptions] = useState<ProductColorOption[]>([
+    { name: 'Standard', hex: '#C9A24B', active: true, sortOrder: 0 },
+  ]);
   const [prodPrice, setProdPrice] = useState('1499');
   const [prodMrp, setProdMrp] = useState('2499');
   const [prodNotes, setProdNotes] = useState('');
@@ -694,6 +703,7 @@ export function AdminView({
     setShowBulkUpload(false);
     setProdColor('');
     setProdColorsText('');
+    setProdColorOptions([{ name: 'Standard', hex: '#C9A24B', active: true, sortOrder: 0 }]);
     setProdPrice('1499');
     setProdMrp('2499');
     setProdNotes('');
@@ -776,8 +786,15 @@ export function AdminView({
       )
     );
     setShowBulkUpload(false);
+    const normColorOpts = getNormalizedColorOptions(p);
+    setProdColorOptions(normColorOpts);
     setProdColor(p.color || colorsList[0] || '');
-    setProdColorsText(colorsList.filter((x) => x !== 'Standard').join(', '));
+    setProdColorsText(
+      normColorOpts
+        .map((opt) => opt.name)
+        .filter((x) => x && x !== 'Standard')
+        .join(', ')
+    );
     setProdPrice(String(p.price));
     setProdMrp(String(p.mrp));
     setProdNotes(c?.internalNotes || '');
@@ -813,12 +830,102 @@ export function AdminView({
     setShowProdForm(true);
   };
 
+  const syncColorOptionsState = (next: ProductColorOption[]) => {
+    const ordered = next.map((opt, idx) => ({ ...opt, sortOrder: idx }));
+    setProdColorOptions(ordered);
+    const nonEmptyNames = ordered.map((o) => o.name.trim()).filter(Boolean);
+    setProdColorsText(nonEmptyNames.filter((x) => x !== 'Standard').join(', '));
+    setProdColor(nonEmptyNames[0] || '');
+    return ordered;
+  };
+
+  const handleAddColorRow = () => {
+    setProdColorOptions((prev) => {
+      // Replace lone placeholder "Standard" seamlessly if admin starts adding real colours
+      if (prev.length === 1 && prev[0].name.trim().toLowerCase() === 'standard') {
+        return [{ name: '', hex: '#8B8B8B', active: true, sortOrder: 0 }];
+      }
+      return [
+        ...prev,
+        { name: '', hex: '#8B8B8B', active: true, sortOrder: prev.length },
+      ];
+    });
+  };
+
+  const handleUpdateColorRow = (
+    idx: number,
+    patch: Partial<ProductColorOption> & { name?: string }
+  ) => {
+    const current = prodColorOptions[idx];
+    if (!current) return;
+    const oldName = current.name.trim();
+    const nextOpt: ProductColorOption = { ...current, ...patch };
+    if (patch.name !== undefined && patch.hex === undefined) {
+      // Auto-suggest swatch hex when typing colour name if current hex is default/unset or matches previous auto-suggest
+      const prevSuggested = suggestColorHex(oldName);
+      if (
+        !current.hex ||
+        current.hex.toUpperCase() === '#8B8B8B' ||
+        current.hex.toUpperCase() === prevSuggested.toUpperCase()
+      ) {
+        nextOpt.hex = suggestColorHex(patch.name);
+      }
+    }
+    const nextList = prodColorOptions.map((item, i) => (i === idx ? nextOpt : item));
+    syncColorOptionsState(nextList);
+
+    // Keep gallery photo tags and variant stock matrix synced when renaming a colour
+    if (patch.name !== undefined) {
+      const newName = patch.name.trim();
+      if (oldName && newName && oldName.toLowerCase() !== newName.toLowerCase()) {
+        setProdGallery((prev) =>
+          prev.map((g) =>
+            g.color.trim().toLowerCase() === oldName.toLowerCase()
+              ? { ...g, color: newName }
+              : g
+          )
+        );
+        setProdVariants((prev) =>
+          prev.map((v) =>
+            v.color.trim().toLowerCase() === oldName.toLowerCase()
+              ? { ...v, color: newName, variantId: buildVariantId(v.size, newName) }
+              : v
+          )
+        );
+        if (activeGalleryColor.trim().toLowerCase() === oldName.toLowerCase()) {
+          setActiveGalleryColor(newName);
+        }
+      }
+    }
+  };
+
+  const handleMoveColorRow = (idx: number, direction: -1 | 1) => {
+    const target = idx + direction;
+    if (target < 0 || target >= prodColorOptions.length) return;
+    const copy = [...prodColorOptions];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    syncColorOptionsState(copy);
+  };
+
+  const handleRemoveColorRow = (idx: number) => {
+    if (prodColorOptions.length <= 1) {
+      syncColorOptionsState([{ name: 'Standard', hex: '#C9A24B', active: true, sortOrder: 0 }]);
+      return;
+    }
+    const removedName = prodColorOptions[idx]?.name.trim().toLowerCase() || '';
+    const nextList = prodColorOptions.filter((_, i) => i !== idx);
+    syncColorOptionsState(nextList);
+    if (removedName && activeGalleryColor.trim().toLowerCase() === removedName) {
+      setActiveGalleryColor(nextList[0]?.name.trim() || '');
+    }
+  };
+
   const handleRegenerateVariants = () => {
-    const parsedColors = prodColorsText
-      .split(',')
-      .map((s) => s.trim())
+    const optionColors = prodColorOptions
+      .map((o) => o.name.trim())
       .filter(Boolean);
-    const colors = parsedColors.length > 0 ? parsedColors : prodColor.trim() ? [prodColor.trim()] : ['Standard'];
+    const colors = optionColors.length > 0 ? optionColors : ['Standard'];
     const sizes = prodSizes.length > 0 ? prodSizes : ['Free Size'];
     const fresh = buildDefaultVariants(sizes, colors, Number(prodStock) || 0).map((nv) => {
       const existing = prodVariants.find((ev) => ev.variantId === nv.variantId);
@@ -869,6 +976,14 @@ export function AdminView({
     );
   };
 
+  const handleSetMainForColor = (idx: number) => {
+    setProdGallery((prev) => {
+      if (idx <= 0 || idx >= prev.length) return prev;
+      const chosen = prev[idx];
+      return [chosen, ...prev.filter((_, i) => i !== idx)];
+    });
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setProdImgError('');
@@ -913,21 +1028,54 @@ export function AdminView({
 
     const ownerInfo = getPartnerInfo(prodOwnerId);
     const id = editingProdIsNew ? slugifyProductId(cleanName) : prodId;
-    const parsedColors = prodColorsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const cleanColors = parsedColors.length > 0
-      ? parsedColors
-      : prodColor.trim()
-      ? [prodColor.trim()]
-      : ['Standard'];
+
+    // Validate & normalize structured colour options
+    const seenColorKeys = new Set<string>();
+    const cleanColorOptions: ProductColorOption[] = [];
+    for (let i = 0; i < prodColorOptions.length; i += 1) {
+      const raw = prodColorOptions[i];
+      const nameTrim = (raw.name || '').trim().slice(0, 60);
+      if (!nameTrim) {
+        if (prodColorOptions.length > 1) {
+          setProdSaveError(`Colour #${i + 1} needs a name (or remove that row).`);
+          return;
+        }
+        continue;
+      }
+      const key = nameTrim.toLowerCase();
+      if (seenColorKeys.has(key)) {
+        setProdSaveError(`Duplicate colour name "${nameTrim}". Please use unique colour names.`);
+        return;
+      }
+      seenColorKeys.add(key);
+      const overridePrice =
+        typeof raw.price === 'number' && Number.isFinite(raw.price) && raw.price > 0
+          ? Math.round(raw.price)
+          : undefined;
+      cleanColorOptions.push({
+        name: nameTrim,
+        hex: normalizeHexColor(raw.hex, nameTrim),
+        active: raw.active !== false,
+        sortOrder: cleanColorOptions.length,
+        ...(overridePrice ? { price: overridePrice } : {}),
+        ...(raw.imageUrl && !raw.imageUrl.startsWith('data:') ? { imageUrl: raw.imageUrl } : {}),
+      });
+    }
+    if (cleanColorOptions.length === 0) {
+      cleanColorOptions.push({ name: 'Standard', hex: '#C9A24B', active: true, sortOrder: 0 });
+    }
+    const allColorNames = cleanColorOptions.map((c) => c.name);
+    const activeColorNames = cleanColorOptions.filter((c) => c.active !== false).map((c) => c.name);
+    if (activeColorNames.length === 0) {
+      setProdSaveError('Keep at least 1 colour Active so customers can order this product.');
+      return;
+    }
     const cleanSizes = prodSizes.length > 0 ? prodSizes.slice(0, MAX_PRODUCT_SIZES) : ['Free Size'];
-    const mergedVariants = buildDefaultVariants(cleanSizes, cleanColors, stockNum).map((nv) => {
+    const mergedVariants = buildDefaultVariants(cleanSizes, allColorNames, stockNum).map((nv) => {
       const existing = prodVariants.find((ev) => ev.variantId === nv.variantId);
       return existing ? { ...existing, size: nv.size, color: nv.color } : nv;
     });
-    const finalVariants = mergedVariants.length > 0 ? mergedVariants : buildDefaultVariants(cleanSizes, cleanColors, stockNum);
+    const finalVariants = mergedVariants.length > 0 ? mergedVariants : buildDefaultVariants(cleanSizes, allColorNames, stockNum);
     const totalAvailable = finalVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
 
     setSavingProd(true);
@@ -967,8 +1115,9 @@ export function AdminView({
           character: prodCharacter.trim(),
           genericName: prodGenericName.trim(),
           countryOfOrigin: prodOrigin.trim(),
-          color: cleanColors[0] === 'Standard' ? prodColor : cleanColors[0],
-          colors: cleanColors,
+          color: activeColorNames[0] === 'Standard' ? prodColor : activeColorNames[0],
+          colors: activeColorNames,
+          colorOptions: cleanColorOptions,
           price: priceNum,
           mrp: mrpNum,
           stock: totalAvailable,
@@ -2177,19 +2326,108 @@ export function AdminView({
                           className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
                         />
                       </div>
-                      <div>
-                        <label className="block text-xs font-medium mb-1">
-                          Colours (comma-separated)
-                        </label>
-                        <input
-                          value={prodColorsText}
-                          onChange={(e) => {
-                            setProdColorsText(e.target.value);
-                            setProdColor(e.target.value.split(',')[0]?.trim() || '');
-                          }}
-                          placeholder="e.g., Emerald Green, Gold"
-                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm focus:outline-none focus:border-[#111111]"
-                        />
+                      <div className="sm:col-span-2 border border-[#E6E2DA] bg-[#FAF9F6] p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#111111]">
+                              Colours ({prodColorOptions.length})
+                            </label>
+                            <p className="text-[11px] text-[#5C564E]">
+                              Add each colour with its swatch, optional price override, and active toggle. Swatch hex auto-fills from the colour name.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddColorRow}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-black text-white text-[11px] font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Colour</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {prodColorOptions.map((opt, idx) => (
+                            <div
+                              key={`color-opt-${idx}`}
+                              className={`flex flex-wrap sm:flex-nowrap items-center gap-2 bg-white border p-2 ${
+                                opt.active === false ? 'border-[#E6E2DA] opacity-70' : 'border-[#DCD6CC]'
+                              }`}
+                            >
+                              <input
+                                type="color"
+                                value={normalizeHexColor(opt.hex, opt.name)}
+                                onChange={(e) => handleUpdateColorRow(idx, { hex: e.target.value.toUpperCase() })}
+                                aria-label={`Swatch colour for ${opt.name || `colour ${idx + 1}`}`}
+                                className="w-9 h-9 p-0.5 bg-white border border-[#DCD6CC] cursor-pointer shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={opt.name}
+                                onChange={(e) => handleUpdateColorRow(idx, { name: e.target.value })}
+                                placeholder="e.g., Brown, White, Black"
+                                className="flex-1 min-w-[120px] border border-[#E6E2DA] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#111111]"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                max={500000}
+                                value={opt.price && opt.price > 0 ? opt.price : ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value.trim();
+                                  handleUpdateColorRow(idx, {
+                                    price: raw ? Math.max(0, Math.round(Number(raw) || 0)) : undefined,
+                                  });
+                                }}
+                                placeholder="₹ Same price"
+                                title="Optional colour-specific selling price"
+                                className="w-28 border border-[#E6E2DA] px-2 py-1.5 text-xs tabular-nums focus:outline-none focus:border-[#111111]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateColorRow(idx, { active: opt.active === false ? true : false })
+                                }
+                                className={`px-2 py-1.5 text-[10px] font-semibold border cursor-pointer shrink-0 ${
+                                  opt.active === false
+                                    ? 'bg-[#F3F1EC] text-[#5C564E] border-[#DCD6CC]'
+                                    : 'bg-[#2D6A4F]/10 text-[#2D6A4F] border-[#2D6A4F]/40'
+                                }`}
+                                title={opt.active === false ? 'Hidden from customers — tap to show' : 'Visible to customers — tap to hide'}
+                              >
+                                {opt.active === false ? 'Hidden' : 'Active'}
+                              </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveColorRow(idx, -1)}
+                                  aria-label={`Move ${opt.name || 'colour'} up`}
+                                  className="p-1 text-[#5C564E] hover:text-[#111111] disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === prodColorOptions.length - 1}
+                                  onClick={() => handleMoveColorRow(idx, 1)}
+                                  aria-label={`Move ${opt.name || 'colour'} down`}
+                                  className="p-1 text-[#5C564E] hover:text-[#111111] disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveColorRow(idx)}
+                                  aria-label={`Remove ${opt.name || 'colour'}`}
+                                  className="p-1 text-[#5C564E] hover:text-[#9E2A2B] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1">Label (optional)</label>
@@ -2609,16 +2847,17 @@ export function AdminView({
                     {(() => {
                       const colorOptions = Array.from(
                         new Set(
-                          prodColorsText
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                            .concat(prodColor.trim() ? [prodColor.trim()] : [])
+                          prodColorOptions
+                            .map((o) => o.name.trim())
+                            .filter((n) => n && n.toLowerCase() !== 'standard')
                         )
                       );
-                      const tabColors: Array<{ key: string; label: string }> = [
-                        ...colorOptions.map((c) => ({ key: c, label: c })),
-                        { key: '', label: colorOptions.length > 0 ? 'General / All' : 'All Photos' },
+                      const tabColors: Array<{ key: string; label: string; hex?: string }> = [
+                        ...colorOptions.map((c) => {
+                          const opt = prodColorOptions.find((o) => o.name.trim().toLowerCase() === c.toLowerCase());
+                          return { key: c, label: c, hex: opt?.hex };
+                        }),
+                        { key: '', label: colorOptions.length > 0 ? 'General / Unassigned' : 'All Photos' },
                       ];
                       const activeKeyLower = activeGalleryColor.trim().toLowerCase();
                       const visibleWithIdx = prodGallery
@@ -2683,6 +2922,15 @@ export function AdminView({
                                       : 'bg-white text-[#111111] border-[#DCD6CC] hover:border-[#111111]'
                                   }`}
                                 >
+                                  {t.hex && (
+                                    <span
+                                      className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                                        isLightSwatchHex(t.hex) ? 'border-[#BDB5A8]' : 'border-white/50'
+                                      }`}
+                                      style={{ backgroundColor: t.hex }}
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                   <span>{t.label}</span>
                                   <span
                                     className={`text-[10px] tabular-nums ${
@@ -2748,11 +2996,11 @@ export function AdminView({
                                     ) : (
                                       <button
                                         type="button"
-                                        onClick={() => handleSetCoverImage(globalIdx)}
+                                        onClick={() => handleSetMainForColor(globalIdx)}
                                         className="absolute bottom-0 inset-x-0 bg-black/75 text-white text-[10px] py-0.5 flex items-center justify-center gap-0.5 hover:bg-[#C9A24B] hover:text-black cursor-pointer"
                                       >
                                         <Star className="w-2.5 h-2.5" />
-                                        <span>Cover</span>
+                                        <span>Set Main</span>
                                       </button>
                                     )}
                                   </div>
@@ -2760,10 +3008,10 @@ export function AdminView({
                                     <select
                                       value={color}
                                       onChange={(e) => handleChangeImageColor(globalIdx, e.target.value)}
-                                      aria-label={`Colour tag for photo ${globalIdx + 1}`}
+                                      aria-label={`Move photo ${globalIdx + 1} to colour`}
                                       className="w-full px-1.5 py-1 text-[10px] bg-white border-t border-[#E6E2DA] text-[#111111] focus:outline-none"
                                     >
-                                      <option value="">General / All</option>
+                                      <option value="">Unassigned / General</option>
                                       {colorOptions.map((c) => (
                                         <option key={`opt-${globalIdx}-${c}`} value={c}>
                                           {c}
@@ -3829,13 +4077,43 @@ export function AdminView({
                                 {order.address}, {order.city}, {order.state} - {order.pincode}
                               </p>
                             </div>
-                            <div className="space-y-1">
+                            <div className="space-y-2">
                               {order.items.map((it, idx) => (
-                                <div key={idx} className="flex justify-between gap-2 tabular-nums">
-                                  <span className="text-[#5C564E]">
-                                    {it.name} ({it.size}) ×{it.quantity}
-                                    {it.uploadedByName ? ` · ${it.uploadedByName}` : ''}
-                                  </span>
+                                <div key={idx} className="flex items-start justify-between gap-2.5 tabular-nums">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    {it.imageUrl && (
+                                      <img
+                                        src={it.imageUrl}
+                                        alt={it.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-9 h-11 object-cover object-top bg-[#F3F1EC] border border-[#E6E2DA] shrink-0"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-[#111111] font-medium leading-snug truncate">
+                                        {it.name}
+                                      </p>
+                                      <p className="text-[11px] text-[#5C564E] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                                        {it.color && it.color !== 'Standard' && (
+                                          <span className="inline-flex items-center gap-1 font-semibold text-[#111111]">
+                                            <span
+                                              className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                                                isLightSwatchHex(it.colorHex || suggestColorHex(it.color))
+                                                  ? 'border-[#BDB5A8]'
+                                                  : 'border-black/15'
+                                              }`}
+                                              style={{ backgroundColor: it.colorHex || suggestColorHex(it.color) }}
+                                              aria-hidden="true"
+                                            />
+                                            <span>Colour: {it.color}</span>
+                                          </span>
+                                        )}
+                                        <span>Size: {it.size}</span>
+                                        <span>· Qty: {it.quantity}</span>
+                                        {it.uploadedByName ? ` · ${it.uploadedByName}` : ''}
+                                      </p>
+                                    </div>
+                                  </div>
                                   <span className="font-medium shrink-0">
                                     {formatINR(it.price * it.quantity)}
                                   </span>

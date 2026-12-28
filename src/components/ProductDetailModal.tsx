@@ -35,10 +35,17 @@ import {
   resolveLivePartnerContact,
 } from '../utils/commerce';
 import {
-  getProductColors,
+  getActiveColorOptions,
+  getColorAvailableStock,
+  getColorOptionByName,
+  getColorThumbnail,
+  getEffectiveColorPrice,
+  getGalleryImagesForColor,
   getVariantAvailableStock,
+  isLightSwatchHex,
   isLowStock,
 } from '../utils/inventory';
+import { buildProductPath, parseColorFromSearch, slugifyRoutePart } from '../utils/router';
 import {
   createProductReview,
   fetchProductGallery,
@@ -55,8 +62,20 @@ interface ProductDetailModalProps {
   isWishlisted: boolean;
   onClose: () => void;
   onSelectRelated?: (product: Product) => void;
-  onAddToBag: (product: Product, size: string, color?: string, quantity?: number) => void;
-  onBuyNow: (product: Product, size: string, color?: string, quantity?: number) => void;
+  onAddToBag: (
+    product: Product,
+    size: string,
+    color?: string,
+    quantity?: number,
+    colorImageUrl?: string
+  ) => void;
+  onBuyNow: (
+    product: Product,
+    size: string,
+    color?: string,
+    quantity?: number,
+    colorImageUrl?: string
+  ) => void;
   onToggleWishlist: (productId: string) => void;
   onRequireLogin: () => void;
 }
@@ -95,12 +114,39 @@ export function ProductDetailModal({
   const [specsCopied, setSpecsCopied] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [showAdditionalDetails, setShowAdditionalDetails] = useState(true);
+  const [selectionError, setSelectionError] = useState('');
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
     if (!product) return;
-    setSelectedSize(product.sizes[0] || 'Free Size');
-    setSelectedColor(getProductColors(product)[0] || 'Standard');
+    const activeColors = getActiveColorOptions(product);
+    const urlColorRaw =
+      typeof window !== 'undefined' ? parseColorFromSearch(window.location.search) : '';
+    const urlColorSlug = slugifyRoutePart(urlColorRaw);
+    const matchedFromUrl = urlColorSlug
+      ? activeColors.find(
+          (c) =>
+            slugifyRoutePart(c.name) === urlColorSlug ||
+            c.name.trim().toLowerCase() === urlColorRaw.trim().toLowerCase()
+        )
+      : undefined;
+    const firstInStockColor = activeColors.find(
+      (c) => getColorAvailableStock(product, c.name) > 0
+    );
+    const initialColor =
+      matchedFromUrl?.name ||
+      firstInStockColor?.name ||
+      activeColors[0]?.name ||
+      'Standard';
+
+    const sizesList = product.sizes?.length ? product.sizes : ['Free Size'];
+    const firstInStockSize = sizesList.find(
+      (sz) => getVariantAvailableStock(product, sz, initialColor) > 0
+    );
+
+    setSelectedColor(initialColor);
+    setSelectedSize(firstInStockSize || sizesList[0] || 'Free Size');
+    setSelectionError('');
     setQuantity(1);
     setZoomed(false);
     setPinStatus('idle');
@@ -135,43 +181,28 @@ export function ProductDetailModal({
 
   if (!product) return null;
 
-  const colors = getProductColors(product);
-  const chosenSize = selectedSize || product.sizes[0] || 'Free Size';
-  const chosenColor = selectedColor || colors[0] || 'Standard';
+  const activeColorOptions = getActiveColorOptions(product);
+  const chosenColor = selectedColor || '';
+  const chosenColorOpt = getColorOptionByName(product, chosenColor);
+  const chosenSize = selectedSize || '';
+  const sizesList = product.sizes?.length ? product.sizes : ['Free Size'];
 
-  // Strictly isolate photos per selected colour when gallery subcollection docs exist
-  const chosenColorLower = chosenColor.trim().toLowerCase();
-  const isGeneralTag = (c: string) => {
-    const lc = (c || '').trim().toLowerCase();
-    return lc === '' || lc === 'standard' || lc === 'all' || lc === 'general';
-  };
-  const colorSpecificUrls = galleryDocs
-    .filter((d) => (d.color || '').trim().toLowerCase() === chosenColorLower)
-    .map((d) => d.imageUrl)
-    .filter(Boolean);
-  const generalUrls = galleryDocs
-    .filter((d) => isGeneralTag(d.color))
-    .map((d) => d.imageUrl)
-    .filter(Boolean);
-
-  const legacyGallery =
-    Array.isArray(product.imageUrls) && product.imageUrls.length > 0
-      ? product.imageUrls
-      : [product.imageUrl];
-
-  const gallery =
-    colorSpecificUrls.length > 0
-      ? colorSpecificUrls
-      : galleryDocs.length > 0
-      ? generalUrls.length > 0
-        ? generalUrls
-        : [product.imageUrl]
-      : legacyGallery;
+  // Strictly isolate photos per selected colour so colours are never mixed
+  const gallery = getGalleryImagesForColor(
+    product,
+    chosenColor || activeColorOptions[0]?.name || 'Standard',
+    galleryDocs
+  );
 
   const safeIdx = Math.min(activeImgIdx, Math.max(0, gallery.length - 1));
   const currentImg = gallery[safeIdx] || product.imageUrl;
-  const variantStock = getVariantAvailableStock(product, chosenSize, chosenColor);
-  const outOfStock = variantStock <= 0;
+  const effectivePrice = getEffectiveColorPrice(product, chosenColor);
+  const effectiveMrp = Math.max(product.mrp, effectivePrice);
+  const variantStock =
+    chosenColor && chosenSize
+      ? getVariantAvailableStock(product, chosenSize, chosenColor)
+      : 0;
+  const outOfStock = Boolean(chosenColor && chosenSize) && variantStock <= 0;
   const lowStock = isLowStock(variantStock);
   const maxQty = Math.max(1, Math.min(10, variantStock));
 
@@ -184,28 +215,97 @@ export function ProductDetailModal({
   const productWaUrl = buildWhatsAppProductUrl(
     liveContact.phone,
     product.name,
-    product.price,
-    chosenSize
+    effectivePrice,
+    chosenSize || sizesList[0] || 'Free Size',
+    chosenColor && chosenColor !== 'Standard' ? chosenColor : undefined
   );
   const contactLabel = liveContact.name && product.uploadedByAdminId
     ? `Ask ${liveContact.name} on WhatsApp`
     : 'Ask a Question on WhatsApp';
 
-  const discountPct = calculateDiscountPercent(product.mrp, product.price);
+  const discountPct = calculateDiscountPercent(effectiveMrp, effectivePrice);
   const publicCode = product.productCode || product.sku;
   const deliveryEstimate = computeProductDeliveryInfo(product);
   const formattedPartnerPhone = formatIndianPhoneDisplay(liveContact.phone);
 
+  const handleSelectColor = (nextColorName: string) => {
+    setSelectedColor(nextColorName);
+    setSelectionError('');
+    setActiveImgIdx(0);
+    setZoomed(false);
+    setFailedIndices({});
+    setQuantity(1);
+
+    // If current size is out of stock for the newly selected colour, auto-switch to first in-stock size
+    if (
+      chosenSize &&
+      getVariantAvailableStock(product, chosenSize, nextColorName) <= 0
+    ) {
+      const nextAvail = sizesList.find(
+        (sz) => getVariantAvailableStock(product, sz, nextColorName) > 0
+      );
+      if (nextAvail) {
+        setSelectedSize(nextAvail);
+      }
+    }
+
+    // Sync ?colour= query param on product page URL without reloading
+    if (mode === 'page' && typeof window !== 'undefined') {
+      const nextUrl = buildProductPath(product, nextColorName);
+      window.history.replaceState({}, '', nextUrl);
+    }
+  };
+
+  const validateBeforeOrder = (): string | null => {
+    if (activeColorOptions.length > 0 && !chosenColor) {
+      return 'Please select a colour';
+    }
+    if (sizesList.length > 0 && !chosenSize) {
+      return 'Please select a size';
+    }
+    if (variantStock <= 0) {
+      return 'Selected colour / size is out of stock';
+    }
+    return null;
+  };
+
+  const getSelectedColorThumb = () =>
+    getColorThumbnail(product, chosenColor || 'Standard', galleryDocs) ||
+    currentImg ||
+    product.imageUrl;
+
   const handleAdd = () => {
-    if (outOfStock) return;
-    onAddToBag(product, chosenSize, chosenColor, Math.min(quantity, maxQty));
+    const err = validateBeforeOrder();
+    if (err) {
+      setSelectionError(err);
+      return;
+    }
+    setSelectionError('');
+    onAddToBag(
+      product,
+      chosenSize,
+      chosenColor || 'Standard',
+      Math.min(quantity, maxQty),
+      getSelectedColorThumb()
+    );
     setAddedFlash(true);
     window.setTimeout(() => setAddedFlash(false), 1200);
   };
 
   const handleBuyNow = () => {
-    if (outOfStock) return;
-    onBuyNow(product, chosenSize, chosenColor, Math.min(quantity, maxQty));
+    const err = validateBeforeOrder();
+    if (err) {
+      setSelectionError(err);
+      return;
+    }
+    setSelectionError('');
+    onBuyNow(
+      product,
+      chosenSize,
+      chosenColor || 'Standard',
+      Math.min(quantity, maxQty),
+      getSelectedColorThumb()
+    );
   };
 
   const handleCheckPin = (e: React.FormEvent) => {
@@ -299,9 +399,15 @@ export function ProductDetailModal({
   };
 
   const handleShare = async () => {
-    const shareUrl = window.location.href;
-    const shareTitle = `${product.name} — Fashion 612`;
-    const shareText = `Check out ${product.name} for ${formatINR(product.price)} on Fashion 612`;
+    const sharePath = buildProductPath(product, chosenColor);
+    const shareUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${sharePath}`
+        : sharePath;
+    const colourNote =
+      chosenColor && chosenColor !== 'Standard' ? ` (${chosenColor})` : '';
+    const shareTitle = `${product.name}${colourNote} — Fashion 612`;
+    const shareText = `Check out ${product.name}${colourNote} for ${formatINR(effectivePrice)} on Fashion 612`;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
@@ -497,74 +603,6 @@ export function ProductDetailModal({
 
             {/* Right: Contiguous Purchase Module */}
             <div className="px-4 pt-3 pb-4 sm:p-8 flex flex-col">
-              {/* Colour Swatch Thumbnail Strip right at top (like Similar Products) when multiple colours exist */}
-              {colors.length > 1 && (
-                <div className="mb-4 pb-3.5 border-b border-[#E6E2DA]">
-                  <span className="block text-xs font-semibold text-[#111111] mb-2">
-                    {colors.length} Colours · <span className="font-normal text-[#5C564E]">{chosenColor}</span>
-                  </span>
-                  <div className="flex gap-2 overflow-x-auto pb-1">
-                    {colors.map((c) => {
-                      const active = chosenColor === c;
-                      const cLower = c.trim().toLowerCase();
-                      const cPhotos = galleryDocs.filter(
-                        (d) => (d.color || '').trim().toLowerCase() === cLower
-                      );
-                      const cThumb = cPhotos[0]?.imageUrl;
-                      return (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => {
-                            setSelectedColor(c);
-                            setActiveImgIdx(0);
-                            setZoomed(false);
-                            setFailedIndices({});
-                            setQuantity(1);
-                          }}
-                          className={`shrink-0 flex flex-col items-center gap-1 cursor-pointer transition-colors ${
-                            cThumb ? 'w-[58px]' : ''
-                          }`}
-                        >
-                          {cThumb ? (
-                            <span
-                              className={`w-[58px] h-[70px] bg-white border-2 overflow-hidden flex items-center justify-center ${
-                                active ? 'border-[#C9A24B]' : 'border-[#E6E2DA] hover:border-[#111111]'
-                              }`}
-                            >
-                              <img
-                                src={cThumb}
-                                alt={c}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-contain object-center"
-                              />
-                            </span>
-                          ) : (
-                            <span
-                              className={`px-3 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap ${
-                                active
-                                  ? 'bg-black text-[#DFBE6F] border-black'
-                                  : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
-                              }`}
-                            >
-                              {c}
-                            </span>
-                          )}
-                          {cThumb && (
-                            <span
-                              className={`text-[10px] leading-tight text-center truncate w-full ${
-                                active ? 'font-semibold text-[#111111]' : 'text-[#5C564E]'
-                              }`}
-                            >
-                              {c}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
 
               {/* Title row with Wishlist & Share stacked icon+label buttons on the right */}
               <div className="flex items-start justify-between gap-3 mb-1.5">
@@ -633,14 +671,14 @@ export function ProductDetailModal({
                 </div>
               </div>
 
-              {/* Price Row */}
+              {/* Price Row (dynamically reflects selected colour override price) */}
               <div className="flex items-baseline gap-2 tabular-nums pb-4 border-b border-[#E6E2DA] mb-4">
                 <span className="text-2xl font-bold text-[#111111]">
-                  {formatINR(product.price)}
+                  {formatINR(effectivePrice)}
                 </span>
-                {product.mrp > product.price && (
+                {effectiveMrp > effectivePrice && (
                   <span className="text-sm text-[#787168] line-through">
-                    {formatINR(product.mrp)}
+                    {formatINR(effectiveMrp)}
                   </span>
                 )}
                 {discountPct > 0 && (
@@ -650,7 +688,96 @@ export function ProductDetailModal({
                 )}
               </div>
 
-              {/* Size Selector with variant stock */}
+              {/* Colour Selector — Round mobile-friendly swatches (or clean single colour label) */}
+              {activeColorOptions.length > 1 ? (
+                <div className="mb-4 pb-4 border-b border-[#E6E2DA]">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <span className="text-xs font-semibold text-[#111111]">
+                      Colour:{' '}
+                      <span className="font-bold text-[#111111]">
+                        {chosenColor || 'Select a colour'}
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-[#787168]">
+                      {activeColorOptions.length} colours
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {activeColorOptions.map((opt) => {
+                      const active =
+                        chosenColor.trim().toLowerCase() ===
+                        opt.name.trim().toLowerCase();
+                      const colorStock = getColorAvailableStock(product, opt.name);
+                      const isColorOos = colorStock <= 0;
+                      const light = isLightSwatchHex(opt.hex);
+                      return (
+                        <button
+                          key={opt.name}
+                          type="button"
+                          onClick={() => handleSelectColor(opt.name)}
+                          aria-label={`Select colour ${opt.name}${isColorOos ? ' (Out of stock)' : ''}`}
+                          aria-pressed={active}
+                          title={opt.name + (isColorOos ? ' — Out of stock' : '')}
+                          className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                            active
+                              ? 'ring-2 ring-offset-2 ring-[#111111]'
+                              : 'hover:ring-2 hover:ring-offset-2 hover:ring-[#C9A24B]'
+                          } ${isColorOos ? 'opacity-45' : ''}`}
+                        >
+                          <span
+                            className={`w-9 h-9 rounded-full border flex items-center justify-center ${
+                              light ? 'border-[#BDB5A8]' : 'border-black/15'
+                            }`}
+                            style={{ backgroundColor: opt.hex }}
+                          >
+                            {active && (
+                              <Check
+                                className={`w-4 h-4 ${
+                                  light ? 'text-[#111111]' : 'text-white'
+                                }`}
+                                strokeWidth={2.75}
+                              />
+                            )}
+                          </span>
+                          {isColorOos && (
+                            <span
+                              className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                              aria-hidden="true"
+                            >
+                              <span className="w-9 h-[2px] bg-[#9E2A2B] rotate-[-45deg] rounded-full" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {chosenColorOpt && getColorAvailableStock(product, chosenColorOpt.name) <= 0 && (
+                    <p className="text-[11px] font-medium text-[#9E2A2B] mt-2">
+                      Out of stock in {chosenColorOpt.name}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                activeColorOptions.length === 1 &&
+                activeColorOptions[0].name.toLowerCase() !== 'standard' && (
+                  <div className="flex items-center gap-2 mb-4 pb-3 border-b border-[#E6E2DA] text-xs text-[#111111]">
+                    <span
+                      className={`w-4 h-4 rounded-full border shrink-0 ${
+                        isLightSwatchHex(activeColorOptions[0].hex)
+                          ? 'border-[#BDB5A8]'
+                          : 'border-black/15'
+                      }`}
+                      style={{ backgroundColor: activeColorOptions[0].hex }}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Colour: <span className="font-semibold">{activeColorOptions[0].name}</span>
+                    </span>
+                  </div>
+                )
+              )}
+
+              {/* Size Selector with per colour + size stock */}
               <div className="mb-4">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold tracking-wide uppercase text-[#111111]">
@@ -668,44 +795,64 @@ export function ProductDetailModal({
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {(product.sizes || ['Free Size']).map((size) => {
-                    const active = selectedSize === size;
-                    const sizeAvail = getVariantAvailableStock(product, size, chosenColor);
+                  {sizesList.map((size) => {
+                    const active = chosenSize === size;
+                    const sizeAvail = getVariantAvailableStock(
+                      product,
+                      size,
+                      chosenColor || 'Standard'
+                    );
                     const sizeOos = sizeAvail <= 0;
                     return (
                       <button
                         key={size}
                         type="button"
+                        disabled={sizeOos}
                         onClick={() => {
                           setSelectedSize(size);
+                          setSelectionError('');
                           setQuantity(1);
                         }}
-                        className={`min-w-[48px] px-3.5 py-2 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                          active
-                            ? sizeOos
-                              ? 'bg-[#9E2A2B] text-white border-[#9E2A2B]'
-                              : 'bg-black text-white border-black'
-                            : sizeOos
-                            ? 'bg-[#F3F1EC] text-[#787168] border-[#E6E2DA] line-through'
-                            : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111]'
+                        className={`min-w-[56px] px-3.5 py-2 text-xs font-medium border transition-colors whitespace-nowrap flex flex-col items-center justify-center ${
+                          sizeOos
+                            ? 'bg-[#F3F1EC] text-[#787168] border-[#E6E2DA] cursor-not-allowed'
+                            : active
+                            ? 'bg-black text-white border-black cursor-pointer'
+                            : 'bg-white text-[#111111] border-[#E6E2DA] hover:border-[#111111] cursor-pointer'
                         }`}
                       >
-                        {size}
+                        <span className={sizeOos ? 'line-through' : ''}>{size}</span>
+                        {sizeOos && (
+                          <span className="text-[9px] font-normal text-[#9E2A2B] leading-tight mt-0.5">
+                            Out of stock
+                          </span>
+                        )}
                       </button>
                     );
                   })}
                 </div>
-                <p
-                  className={`text-xs mt-2 font-medium tabular-nums ${
-                    outOfStock ? 'text-[#9E2A2B]' : lowStock ? 'text-[#A68232]' : 'text-[#2D6A4F]'
-                  }`}
-                >
-                  {outOfStock
-                    ? 'This size / colour combination is currently Out of Stock.'
-                    : lowStock
-                    ? `Only ${variantStock} left in stock for ${chosenSize}.`
-                    : `${variantStock} available for ${chosenSize}`}
-                </p>
+                {selectionError && (
+                  <p className="text-xs mt-2 font-semibold text-[#9E2A2B]">
+                    {selectionError}
+                  </p>
+                )}
+                {!selectionError && (
+                  <p
+                    className={`text-xs mt-2 font-medium tabular-nums ${
+                      outOfStock ? 'text-[#9E2A2B]' : lowStock ? 'text-[#A68232]' : 'text-[#2D6A4F]'
+                    }`}
+                  >
+                    {!chosenColor
+                      ? 'Please select a colour'
+                      : !chosenSize
+                      ? 'Please select a size'
+                      : outOfStock
+                      ? `Out of stock (${chosenColor}, ${chosenSize})`
+                      : lowStock
+                      ? `Only ${variantStock} left for ${chosenColor}, ${chosenSize}.`
+                      : `${variantStock} available for ${chosenColor}, ${chosenSize}`}
+                  </p>
+                )}
                 {showSizeGuide && customSizeChart && (
                   <div className="mt-3 p-3 bg-[#F3F1EC] text-xs text-[#5C564E] overflow-x-auto">
                     <table className="w-full text-left tabular-nums">

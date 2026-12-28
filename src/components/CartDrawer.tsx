@@ -40,6 +40,8 @@ import {
 import {
   getCartItemKey,
   getVariantAvailableStock,
+  isLightSwatchHex,
+  suggestColorHex,
   validateCartAgainstStock,
 } from '../utils/inventory';
 import { getRazorpayGatewayStatus } from '../utils/payment';
@@ -327,6 +329,7 @@ export function CartDrawer({
       name: i.name,
       size: i.size,
       color: i.color || 'Standard',
+      colorHex: i.colorHex || suggestColorHex(i.color || 'Standard'),
       variantId: i.variantId,
       price: i.price,
       quantity: i.quantity,
@@ -698,8 +701,22 @@ export function CartDrawer({
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
-                          <p className="text-xs text-[#5C564E] mt-0.5">
-                            Size: {item.size}{item.color && item.color !== 'Standard' ? ` · ${item.color}` : ''}
+                          <p className="text-xs text-[#5C564E] mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            {item.color && item.color !== 'Standard' && (
+                              <span className="inline-flex items-center gap-1 text-[#111111] font-medium">
+                                <span
+                                  className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                                    isLightSwatchHex(item.colorHex || suggestColorHex(item.color))
+                                      ? 'border-[#BDB5A8]'
+                                      : 'border-black/15'
+                                  }`}
+                                  style={{ backgroundColor: item.colorHex || suggestColorHex(item.color) }}
+                                  aria-hidden="true"
+                                />
+                                <span>Colour: {item.color}</span>
+                              </span>
+                            )}
+                            <span>Size: {item.size}</span>
                           </p>
                           {avail <= 0 ? (
                             <p className="text-[11px] text-[#9E2A2B] font-medium mt-0.5">Out of stock</p>
@@ -1181,9 +1198,22 @@ export function CartDrawer({
                       <p className="text-xs font-semibold text-[#111111] line-clamp-2 leading-snug">
                         {item.name}
                       </p>
-                      <p className="text-[11px] text-[#5C564E] mt-0.5">
-                        Size: {item.size}
-                        {item.color && item.color !== 'Standard' ? ` · ${item.color}` : ''} · Qty: {item.quantity}
+                      <p className="text-[11px] text-[#5C564E] mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        {item.color && item.color !== 'Standard' && (
+                          <span className="inline-flex items-center gap-1 text-[#111111] font-medium">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                                isLightSwatchHex(item.colorHex || suggestColorHex(item.color))
+                                  ? 'border-[#BDB5A8]'
+                                  : 'border-black/15'
+                              }`}
+                              style={{ backgroundColor: item.colorHex || suggestColorHex(item.color) }}
+                              aria-hidden="true"
+                            />
+                            <span>Colour: {item.color}</span>
+                          </span>
+                        )}
+                        <span>Size: {item.size} · Qty: {item.quantity}</span>
                       </p>
                       <div className="flex items-baseline gap-2 mt-1 tabular-nums">
                         <span className="text-xs font-semibold text-[#111111]">
@@ -1302,6 +1332,40 @@ export function CartDrawer({
                   {confirmedOrder.city}, {confirmedOrder.state} - {confirmedOrder.pincode}
                 </span>
               </div>
+              {confirmedOrder.items.length > 0 && (
+                <div className="pt-2 border-t border-[#E6E2DA] space-y-2">
+                  {confirmedOrder.items.map((it, idx) => (
+                    <div key={`${it.productId}-${it.size}-${it.color || idx}`} className="flex items-center gap-2.5">
+                      <img
+                        src={it.imageUrl}
+                        alt={it.name}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-11 object-cover object-top bg-[#F3F1EC] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-medium text-[#111111] truncate">{it.name}</p>
+                        <p className="text-[10px] text-[#5C564E] flex flex-wrap items-center gap-x-1.5">
+                          {it.color && it.color !== 'Standard' && (
+                            <span className="inline-flex items-center gap-1 text-[#111111] font-medium">
+                              <span
+                                className={`w-2 h-2 rounded-full border shrink-0 ${
+                                  isLightSwatchHex(it.colorHex || suggestColorHex(it.color))
+                                    ? 'border-[#BDB5A8]'
+                                    : 'border-black/15'
+                                }`}
+                                style={{ backgroundColor: it.colorHex || suggestColorHex(it.color) }}
+                                aria-hidden="true"
+                              />
+                              <span>Colour: {it.color}</span>
+                            </span>
+                          )}
+                          <span>Size: {it.size} · Qty: {it.quantity}</span>
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {(() => {
