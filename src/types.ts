@@ -376,6 +376,12 @@ export interface StorePublicConfig {
   onlinePaymentsEnabled?: boolean;
   /** Lowercase names of deleted built-in categories so they stay removed everywhere. */
   hiddenCategories?: string[];
+  /** When true, customers can browse products but cannot add to bag or place orders. */
+  maintenanceEnabled?: boolean;
+  /** Optional ISO timestamp when maintenance automatically ends. */
+  maintenanceUntil?: string;
+  /** Optional custom message shown during maintenance. */
+  maintenanceMessage?: string;
   updatedAt?: unknown;
 }
 

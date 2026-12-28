@@ -354,7 +354,8 @@ service cloud.firestore {
           'businessEmail', 'cityAddress', 'supportHours',
           'instagramHandle', 'facebookUrl', 'youtubeUrl', 'otherSocialLabel', 'otherSocialUrl',
           'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold',
-          'codEnabled', 'onlinePaymentsEnabled', 'hiddenCategories', 'updatedAt'
+          'codEnabled', 'onlinePaymentsEnabled', 'hiddenCategories',
+          'maintenanceEnabled', 'maintenanceUntil', 'maintenanceMessage', 'updatedAt'
         ])
         && data.whatsappNumber is string && data.whatsappNumber.size() <= 20
         && isValidOptionalString(data, 'partnerOneName', 80)
@@ -376,6 +377,9 @@ service cloud.firestore {
         && (!( 'codEnabled' in data ) || data.codEnabled is bool)
         && (!( 'onlinePaymentsEnabled' in data ) || data.onlinePaymentsEnabled is bool)
         && (!( 'hiddenCategories' in data ) || (data.hiddenCategories is list && data.hiddenCategories.size() <= 50 && (data.hiddenCategories.size() == 0 || data.hiddenCategories[0] is string)))
+        && (!( 'maintenanceEnabled' in data ) || data.maintenanceEnabled is bool)
+        && isValidOptionalString(data, 'maintenanceUntil', 40)
+        && isValidOptionalString(data, 'maintenanceMessage', 200)
         && data.updatedAt is timestamp;
     }
 

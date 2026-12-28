@@ -343,6 +343,9 @@ export async function saveStorePublicConfig(
       codEnabled: config.codEnabled !== false,
       onlinePaymentsEnabled: Boolean(config.onlinePaymentsEnabled),
       hiddenCategories: hiddenCats,
+      maintenanceEnabled: Boolean(config.maintenanceEnabled),
+      maintenanceUntil: (config.maintenanceUntil || '').trim().slice(0, 40),
+      maintenanceMessage: (config.maintenanceMessage || '').trim().slice(0, 200),
       updatedAt: serverTimestamp(),
     });
     storeConfigMemoryCache = null;

@@ -37,7 +37,7 @@ export const PRODUCT_IMAGE_PRESETS = [
 ];
 
 export const CATEGORY_THUMBNAILS: Record<ProductCategory | 'All', string> = {
-  All: '/src/assets/images/prod_obsidian_lehenga_1798141965655.jpg',
+  All: BRAND_LOGO_URL,
   Kurtis: '/src/assets/images/prod_emerald_anarkali_1798141964922.jpg',
   Sarees: '/src/assets/images/prod_blush_saree_1798141964042.jpg',
   Lehengas: '/src/assets/images/prod_obsidian_lehenga_1798141965655.jpg',
@@ -105,6 +105,9 @@ export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
   codEnabled: true,
   onlinePaymentsEnabled: false,
   hiddenCategories: [],
+  maintenanceEnabled: false,
+  maintenanceUntil: '',
+  maintenanceMessage: '',
 };
 
 export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {

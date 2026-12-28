@@ -56,10 +56,13 @@ import {
   toggleWishlistDoc,
 } from './services/store';
 import {
+  buildWhatsAppDirectUrl,
   isValidIndianPincode,
   mapAuthErrorMessage,
+  normalizeInstagramUrl,
   resolveCategoryNames,
 } from './utils/commerce';
+import { getMaintenanceStatus } from './utils/maintenance';
 import {
   buildVariantId,
   filterAndSortCatalog,
@@ -142,6 +145,7 @@ function FashionStoreApp() {
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [catalogQuotaExceeded, setCatalogQuotaExceeded] = useState(false);
+  const [maintenanceTick, setMaintenanceTick] = useState(() => Date.now());
 
   const [activeCategory, setActiveCategory] = useState<ProductCategory | 'All'>('All');
   const [collectionTag, setCollectionTag] = useState<'all' | 'new' | 'sale' | 'bestsellers'>('all');
@@ -263,6 +267,21 @@ function FashionStoreApp() {
     fetchPublicCategories().then((cats) => setCustomCategories(cats));
     refreshCatalog();
   }, [refreshCatalog]);
+
+  // Tick every second ONLY while timed maintenance mode is enabled so countdown stays live & auto-expires
+  useEffect(() => {
+    if (!storeConfig.maintenanceEnabled || !storeConfig.maintenanceUntil) return;
+    setMaintenanceTick(Date.now());
+    const id = window.setInterval(() => {
+      setMaintenanceTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [storeConfig.maintenanceEnabled, storeConfig.maintenanceUntil]);
+
+  const maintenanceStatus = useMemo(
+    () => getMaintenanceStatus(storeConfig, maintenanceTick),
+    [storeConfig, maintenanceTick]
+  );
 
   const availableCategories = useMemo(
     () =>
@@ -642,6 +661,10 @@ function FashionStoreApp() {
     quantity = 1,
     colorImageUrl?: string
   ) => {
+    if (maintenanceStatus.active) {
+      showToast('Site is in maintenance — purchasing will resume shortly.');
+      return;
+    }
     const chosenColor = (color || getPrimaryColor(product)).trim();
     const available = getVariantAvailableStock(product, size, chosenColor);
     if (available <= 0) {
@@ -688,6 +711,10 @@ function FashionStoreApp() {
   ) => {
     if (isAdmin) {
       navigatePath('/admin');
+      return;
+    }
+    if (maintenanceStatus.active) {
+      showToast('Site is in maintenance — purchasing will resume shortly.');
       return;
     }
     const chosenColor = (color || getPrimaryColor(product)).trim();
@@ -990,6 +1017,27 @@ function FashionStoreApp() {
         onJumpToStory={scrollToStory}
       />
 
+      {maintenanceStatus.active && (
+        <div
+          role="status"
+          className="bg-black text-[#DFBE6F] border-b border-[#C9A24B] px-4 py-2.5 text-center"
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+            <span className="font-semibold uppercase tracking-wider text-white">
+              Site in Maintenance
+            </span>
+            <span className="text-[#EAE5DC]">
+              {maintenanceStatus.message}
+            </span>
+            {maintenanceStatus.countdownText && (
+              <span className="font-mono font-bold text-black bg-[#C9A24B] px-2 py-0.5 tabular-nums">
+                Back in {maintenanceStatus.countdownText}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Subtle Add-to-Bag Feedback */}
       {bagToast && (
         <div
@@ -1106,6 +1154,8 @@ function FashionStoreApp() {
               storeConfig={storeConfig}
               user={user}
               isWishlisted={wishlistIds.includes(routedProduct.id)}
+              maintenanceActive={maintenanceStatus.active}
+              maintenanceCountdown={maintenanceStatus.countdownText}
               onClose={() => navigatePath('/')}
               onSelectRelated={handleOpenProduct}
               onAddToBag={handleAddToBag}
@@ -1266,6 +1316,7 @@ function FashionStoreApp() {
                         product={p}
                         offerBadgeText={siteTexts.offerBadgeText}
                         isWishlisted
+                        maintenanceActive={maintenanceStatus.active}
                         onSelect={handleOpenProduct}
                         onToggleWishlist={handleToggleWishlist}
                         onQuickAdd={(item) =>
@@ -1596,25 +1647,67 @@ function FashionStoreApp() {
                   ))}
                 </div>
               ) : catalogError ? (
-                <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA] space-y-3">
-                  <h2 className="font-display text-2xl text-[#111111]">
-                    {catalogQuotaExceeded
-                      ? 'Daily database read limit reached'
-                      : 'Could not load products'}
-                  </h2>
-                  <p className="text-sm text-[#5C564E] max-w-md mx-auto">
-                    {catalogQuotaExceeded
-                      ? 'Your products and categories are still safely stored in Firebase and were not deleted. The free daily read quota resets automatically at midnight Pacific Time.'
-                      : 'Please check your connection and try again.'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => refreshCatalog(true)}
-                    className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
-                  >
-                    Retry
-                  </button>
-                </div>
+                (() => {
+                  const igUrl = normalizeInstagramUrl(storeConfig.instagramHandle);
+                  const adminWaPhone = storeConfig.partnerOnePhone || storeConfig.whatsappNumber;
+                  const adminWaUrl = adminWaPhone
+                    ? buildWhatsAppDirectUrl(
+                        adminWaPhone,
+                        'Hi Fashion 612 team! The website shows temporarily down. Could you please help?'
+                      )
+                    : null;
+                  return (
+                    <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA] space-y-3">
+                      <h2 className="font-display text-2xl text-[#111111]">
+                        {catalogQuotaExceeded
+                          ? 'Site server is temporarily down'
+                          : 'Could not load products'}
+                      </h2>
+                      <p className="text-sm text-[#5C564E] max-w-md mx-auto">
+                        {catalogQuotaExceeded
+                          ? 'Please try again in 3 to 4 hours. If it is still not working, contact the admins or check our social media for updates.'
+                          : 'Please check your connection and try again.'}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => refreshCatalog(true)}
+                          className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                        {catalogQuotaExceeded && adminWaUrl && (
+                          <a
+                            href={adminWaUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-4 py-2.5 border border-[#111111] text-[#111111] text-xs font-semibold hover:bg-[#F3F1EC]"
+                          >
+                            Contact Admin (WhatsApp)
+                          </a>
+                        )}
+                        {catalogQuotaExceeded && storeConfig.businessEmail && (
+                          <a
+                            href={`mailto:${storeConfig.businessEmail}`}
+                            className="px-4 py-2.5 border border-[#DCD6CC] text-[#111111] text-xs font-medium hover:border-[#C9A24B]"
+                          >
+                            Email Admin
+                          </a>
+                        )}
+                        {catalogQuotaExceeded && igUrl && (
+                          <a
+                            href={igUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-4 py-2.5 border border-[#C9A24B] bg-[#FFF9ED] text-[#111111] text-xs font-semibold hover:bg-[#DFBE6F]"
+                          >
+                            Check Instagram
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : filteredProducts.length === 0 ? (
                 <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA]">
                   <h2 className="font-display text-2xl text-[#111111] mb-1">
@@ -1660,6 +1753,7 @@ function FashionStoreApp() {
                       product={product}
                       offerBadgeText={siteTexts.offerBadgeText}
                       isWishlisted={wishlistIds.includes(product.id)}
+                      maintenanceActive={maintenanceStatus.active}
                       onSelect={handleOpenProduct}
                       onToggleWishlist={handleToggleWishlist}
                       onQuickAdd={(p) =>
@@ -1904,6 +1998,8 @@ function FashionStoreApp() {
         user={user}
         isAdmin={isAdmin}
         profile={profile}
+        maintenanceActive={maintenanceStatus.active}
+        maintenanceCountdown={maintenanceStatus.countdownText}
         onClose={() => {
           setCartOpen(false);
           setDirectBuyItem(null);

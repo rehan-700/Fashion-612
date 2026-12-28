@@ -63,6 +63,8 @@ interface CartDrawerProps {
   user: User | null;
   isAdmin: boolean;
   profile: UserProfile | null;
+  maintenanceActive?: boolean;
+  maintenanceCountdown?: string;
   onClose: () => void;
   onUpdateQty: (productId: string, size: string, delta: number, color?: string) => void;
   onRemoveItem: (productId: string, size: string, color?: string) => void;
@@ -89,6 +91,8 @@ export function CartDrawer({
   user,
   isAdmin,
   profile,
+  maintenanceActive = false,
+  maintenanceCountdown = '',
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -308,6 +312,10 @@ export function CartDrawer({
 
   const handlePlaceOrder = async () => {
     if (placing) return;
+    if (maintenanceActive) {
+      setFormError('Site is currently in maintenance. Orders will resume shortly.');
+      return;
+    }
     const err = validateCheckoutForm();
     if (err) {
       setFormError(err);
@@ -761,12 +769,30 @@ export function CartDrawer({
                   {couponControl}
                   {priceBreakdown}
 
+                  {maintenanceActive && (
+                    <div className="px-3 py-2 bg-[#FFF9ED] border border-[#C9A24B] text-xs text-[#4A3B14] flex items-center justify-between gap-2">
+                      <span>Site in maintenance — checkout paused.</span>
+                      {maintenanceCountdown && (
+                        <span className="font-mono font-bold text-black tabular-nums">
+                          {maintenanceCountdown}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
+                    disabled={maintenanceActive}
                     onClick={() => setStep('checkout')}
-                    className="w-full py-3.5 bg-black text-white text-sm font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                    className={`w-full py-3.5 text-sm font-semibold transition-colors ${
+                      maintenanceActive
+                        ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
+                        : 'bg-black text-white hover:bg-[#C9A24B] hover:text-black cursor-pointer'
+                    }`}
                   >
-                    Proceed to Checkout · {formatINR(totals.total)}
+                    {maintenanceActive
+                      ? 'Checkout Paused (Maintenance)'
+                      : `Proceed to Checkout · ${formatINR(totals.total)}`}
                   </button>
                 </div>
               </>
@@ -1288,11 +1314,15 @@ export function CartDrawer({
               </button>
               <button
                 type="button"
-                disabled={placing}
+                disabled={placing || maintenanceActive}
                 onClick={handlePlaceOrder}
-                className="flex-1 py-3.5 bg-[#C9A24B] text-black text-sm font-semibold hover:bg-[#B08B36] transition-colors cursor-pointer disabled:opacity-60"
+                className="flex-1 py-3.5 bg-[#C9A24B] text-black text-sm font-semibold hover:bg-[#B08B36] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {placing ? 'Placing Order...' : `Confirm Order · ${formatINR(totals.total)}`}
+                {maintenanceActive
+                  ? 'Site in Maintenance'
+                  : placing
+                  ? 'Placing Order...'
+                  : `Confirm Order · ${formatINR(totals.total)}`}
               </button>
             </div>
           </div>

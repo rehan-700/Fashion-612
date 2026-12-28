@@ -155,6 +155,11 @@ import {
   updateOrderAdmin,
   updateProductDeliveryAdmin,
 } from '../services/store';
+import {
+  buildMaintenanceUntilIso,
+  getMaintenanceStatus,
+  isoToDatetimeLocal,
+} from '../utils/maintenance';
 import { BrandLogo } from './BrandLogo';
 
 interface AdminViewProps {
@@ -353,6 +358,10 @@ export function AdminView({
   const [cfgShipFee, setCfgShipFee] = useState(String(storeConfig.shippingFee));
   const [cfgFreeMin, setCfgFreeMin] = useState(String(storeConfig.freeShippingThreshold));
   const [cfgCodEnabled, setCfgCodEnabled] = useState(storeConfig.codEnabled !== false);
+  const [cfgMaintEnabled, setCfgMaintEnabled] = useState(Boolean(storeConfig.maintenanceEnabled));
+  const [cfgMaintUntil, setCfgMaintUntil] = useState(storeConfig.maintenanceUntil || '');
+  const [cfgMaintMsg, setCfgMaintMsg] = useState(storeConfig.maintenanceMessage || '');
+  const [savingMaint, setSavingMaint] = useState(false);
   const [cfgError, setCfgError] = useState('');
   const [savingCfg, setSavingCfg] = useState(false);
   const razorpayStatus = getRazorpayGatewayStatus(storeConfig);
@@ -608,6 +617,9 @@ export function AdminView({
     setCfgShipFee(String(storeConfig.shippingFee));
     setCfgFreeMin(String(storeConfig.freeShippingThreshold));
     setCfgCodEnabled(storeConfig.codEnabled !== false);
+    setCfgMaintEnabled(Boolean(storeConfig.maintenanceEnabled));
+    setCfgMaintUntil(storeConfig.maintenanceUntil || '');
+    setCfgMaintMsg(storeConfig.maintenanceMessage || '');
   }, [storeConfig]);
 
   // Derived KPI metrics (strictly exclude cancelled, returned, failed & refunded orders)
@@ -1078,6 +1090,12 @@ export function AdminView({
     const finalVariants = mergedVariants.length > 0 ? mergedVariants : buildDefaultVariants(cleanSizes, allColorNames, stockNum);
     const totalAvailable = finalVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
 
+    const firstActiveColorKey = (activeColorNames[0] || '').trim().toLowerCase();
+    const firstActiveColorPhoto = firstActiveColorKey
+      ? prodGallery.find((g) => (g.color || '').trim().toLowerCase() === firstActiveColorKey)
+      : undefined;
+    const primaryCardImage = firstActiveColorPhoto?.imageUrl || prodGallery[0].imageUrl;
+
     setSavingProd(true);
     try {
       const res = await saveProductAdmin(
@@ -1125,8 +1143,8 @@ export function AdminView({
           variants: finalVariants,
           manualOutOfStock: prodManualOOS,
           archived: prodArchived,
-          imageUrl: prodGallery[0].imageUrl,
-          imageUrls: [prodGallery[0].imageUrl],
+          imageUrl: primaryCardImage,
+          imageUrls: [primaryCardImage],
           uploadedByAdminId: prodOwnerId,
           uploadedByName: ownerInfo.name,
           uploadedByPhone: ownerInfo.phone,
@@ -1453,6 +1471,9 @@ export function AdminView({
         codEnabled: cfgCodEnabled,
         onlinePaymentsEnabled: false,
         hiddenCategories: storeConfig.hiddenCategories || [],
+        maintenanceEnabled: cfgMaintEnabled,
+        maintenanceUntil: cfgMaintUntil.trim(),
+        maintenanceMessage: cfgMaintMsg.trim(),
       };
       await saveStorePublicConfig(updated);
 
@@ -5027,6 +5048,153 @@ export function AdminView({
                       </>
                     )}
                   </button>
+                </div>
+
+                {/* Site Maintenance Mode (browse-only with optional countdown timer) */}
+                <div className="bg-white border border-[#C9A24B] p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-2xl text-[#111111]">
+                        Site Maintenance Mode
+                      </h2>
+                      <p className="text-xs text-[#5C564E] mt-1">
+                        Turn this on while adding or updating products. Customers can still view products, but Add to Bag, Buy Now, and Checkout are paused with your countdown timer.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0 select-none">
+                      <input
+                        type="checkbox"
+                        checked={cfgMaintEnabled}
+                        onChange={(e) => setCfgMaintEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-[#C9A24B]"
+                      />
+                      <span className={cfgMaintEnabled ? 'text-[#9E2A2B]' : 'text-[#2D6A4F]'}>
+                        {cfgMaintEnabled ? 'Maintenance ON' : 'Store Live (OFF)'}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <span className="block font-medium text-[#111111] mb-1.5">
+                        Quick Timer (optional — automatically re-opens purchasing when timer ends)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {[
+                          { label: '15 min', mins: 15 },
+                          { label: '30 min', mins: 30 },
+                          { label: '1 hour', mins: 60 },
+                          { label: '2 hours', mins: 120 },
+                          { label: '4 hours', mins: 240 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.mins}
+                            type="button"
+                            onClick={() => {
+                              setCfgMaintEnabled(true);
+                              setCfgMaintUntil(buildMaintenanceUntilIso(preset.mins));
+                            }}
+                            className="px-3 py-1.5 border border-[#DCD6CC] bg-[#FAF8F4] text-[#111111] hover:border-[#C9A24B] font-medium cursor-pointer"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setCfgMaintUntil('')}
+                          className="px-3 py-1.5 border border-[#DCD6CC] bg-white text-[#5C564E] hover:border-[#111111] cursor-pointer"
+                        >
+                          No timer (manual)
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium mb-1">Custom End Date &amp; Time</label>
+                        <input
+                          type="datetime-local"
+                          value={isoToDatetimeLocal(cfgMaintUntil)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              setCfgMaintUntil('');
+                              return;
+                            }
+                            const parsed = new Date(val);
+                            if (Number.isFinite(parsed.getTime())) {
+                              setCfgMaintUntil(parsed.toISOString());
+                            }
+                          }}
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium mb-1">Short Message (optional)</label>
+                        <input
+                          type="text"
+                          maxLength={200}
+                          value={cfgMaintMsg}
+                          onChange={(e) => setCfgMaintMsg(e.target.value)}
+                          placeholder="e.g., Adding new arrivals — back soon!"
+                          className="w-full border border-[#E6E2DA] px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const previewStatus = getMaintenanceStatus({
+                        maintenanceEnabled: cfgMaintEnabled,
+                        maintenanceUntil: cfgMaintUntil,
+                        maintenanceMessage: cfgMaintMsg,
+                      });
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <span className="text-[11px] text-[#5C564E]">
+                            {previewStatus.active
+                              ? previewStatus.untilMs
+                                ? `Purchasing paused until ${new Date(previewStatus.untilMs).toLocaleString()} (${previewStatus.countdownText} left)`
+                                : 'Purchasing paused until you turn Maintenance OFF'
+                              : 'Store is currently open for browsing & orders.'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={savingMaint}
+                            onClick={async () => {
+                              setSavingMaint(true);
+                              setCfgError('');
+                              try {
+                                const updated: StorePublicConfig = {
+                                  ...storeConfig,
+                                  maintenanceEnabled: cfgMaintEnabled,
+                                  maintenanceUntil: cfgMaintUntil.trim(),
+                                  maintenanceMessage: cfgMaintMsg.trim(),
+                                };
+                                await saveStorePublicConfig(updated);
+                                onStoreConfigChanged(updated);
+                                showNotice(
+                                  cfgMaintEnabled
+                                    ? 'Site Maintenance Mode turned ON (browse only)'
+                                    : 'Site Maintenance Mode turned OFF (store is live)'
+                                );
+                              } catch (err) {
+                                setCfgError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Could not save maintenance setting.'
+                                );
+                              } finally {
+                                setSavingMaint(false);
+                              }
+                            }}
+                            className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {savingMaint ? 'Saving...' : 'Save Maintenance Mode'}
+                          </button>
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
 
                 {/* Public Storefront Config */}

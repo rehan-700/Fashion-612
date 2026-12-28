@@ -4,6 +4,7 @@ import { Product } from '../types';
 import { calculateDiscountPercent, formatINR } from '../utils/commerce';
 import {
   getActiveColorOptions,
+  getColorThumbnail,
   getProductAvailableStock,
   isLightSwatchHex,
   isLowStock,
@@ -13,6 +14,7 @@ interface ProductCardProps {
   product: Product;
   offerBadgeText?: string;
   isWishlisted: boolean;
+  maintenanceActive?: boolean;
   onSelect: (product: Product) => void;
   onToggleWishlist: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
@@ -22,6 +24,7 @@ export function ProductCard({
   product,
   offerBadgeText,
   isWishlisted,
+  maintenanceActive = false,
   onSelect,
   onToggleWishlist,
   onQuickAdd,
@@ -32,6 +35,8 @@ export function ProductCard({
   const outOfStock = availableStock <= 0;
   const lowStock = isLowStock(availableStock);
   const activeColors = getActiveColorOptions(product);
+  const defaultColor = activeColors[0]?.name || 'Standard';
+  const cardImageUrl = getColorThumbnail(product, defaultColor);
   const ratingVal = product.ratingAvg ?? 0;
   const ratingCount = product.ratingCount ?? 0;
   const publicCode = product.productCode || product.sku;
@@ -47,7 +52,7 @@ export function ProductCard({
         >
           {!imgFailed ? (
             <img
-              src={product.imageUrl}
+              src={cardImageUrl}
               alt={product.name}
               loading="lazy"
               referrerPolicy="no-referrer"
@@ -90,7 +95,7 @@ export function ProductCard({
         </button>
 
         {/* Desktop hover quick-add */}
-        {!outOfStock && (
+        {!outOfStock && !maintenanceActive && (
           <button
             type="button"
             onClick={() => onQuickAdd(product)}

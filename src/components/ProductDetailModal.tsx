@@ -60,6 +60,8 @@ interface ProductDetailModalProps {
   storeConfig: StorePublicConfig;
   user: User | null;
   isWishlisted: boolean;
+  maintenanceActive?: boolean;
+  maintenanceCountdown?: string;
   onClose: () => void;
   onSelectRelated?: (product: Product) => void;
   onAddToBag: (
@@ -87,6 +89,8 @@ export function ProductDetailModal({
   storeConfig,
   user,
   isWishlisted,
+  maintenanceActive = false,
+  maintenanceCountdown = '',
   onClose,
   onSelectRelated,
   onAddToBag,
@@ -911,18 +915,29 @@ export function ProductDetailModal({
                 </div>
               )}
 
+              {maintenanceActive && (
+                <div className="mb-3 px-3 py-2.5 bg-[#FFF9ED] border border-[#C9A24B] text-xs text-[#4A3B14] flex items-center justify-between gap-2">
+                  <span>Site is in maintenance — you can view this item, purchasing returns soon.</span>
+                  {maintenanceCountdown && (
+                    <span className="font-mono font-bold text-black shrink-0 tabular-nums">
+                      {maintenanceCountdown}
+                    </span>
+                  )}
+                </div>
+              )}
+
               {/* Desktop Primary Actions: Add to Bag + Buy Now */}
               <div className="hidden sm:flex items-center gap-3 mb-4">
                 <button
                   type="button"
-                  disabled={outOfStock}
+                  disabled={outOfStock || maintenanceActive}
                   onClick={handleAdd}
-                  className={`flex-1 py-3 px-4 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-                    outOfStock
+                  className={`flex-1 py-3 px-4 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                    outOfStock || maintenanceActive
                       ? 'bg-[#E6E2DA] text-[#5C564E] border-[#E6E2DA] cursor-not-allowed'
                       : addedFlash
-                      ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
-                      : 'bg-white text-[#111111] border-[#111111] hover:bg-black hover:text-white'
+                      ? 'bg-[#2D6A4F] text-white border-[#2D6A4F] cursor-pointer'
+                      : 'bg-white text-[#111111] border-[#111111] hover:bg-black hover:text-white cursor-pointer'
                   }`}
                 >
                   {addedFlash ? (
@@ -933,22 +948,22 @@ export function ProductDetailModal({
                   ) : (
                     <>
                       <ShoppingBag className="w-4 h-4 shrink-0" />
-                      <span>{outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
+                      <span>{maintenanceActive ? 'In Maintenance' : outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
                     </>
                   )}
                 </button>
                 <button
                   type="button"
-                  disabled={outOfStock}
+                  disabled={outOfStock || maintenanceActive}
                   onClick={handleBuyNow}
-                  className={`flex-1 py-3 px-4 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    outOfStock
+                  className={`flex-1 py-3 px-4 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    outOfStock || maintenanceActive
                       ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
-                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
+                      : 'bg-[#C9A24B] text-black hover:bg-[#B08B36] cursor-pointer'
                   }`}
                 >
                   <ChevronsRight className="w-4 h-4 shrink-0" />
-                  <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
+                  <span>{maintenanceActive ? 'Back Soon' : outOfStock ? 'Sold Out' : 'Buy Now'}</span>
                 </button>
               </div>
 
@@ -1238,14 +1253,14 @@ export function ProductDetailModal({
       >
         <button
           type="button"
-          disabled={outOfStock}
+          disabled={outOfStock || maintenanceActive}
           onClick={handleAdd}
-          className={`flex-1 h-11 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-            outOfStock
-              ? 'bg-[#E6E2DA] text-[#5C564E] border-[#E6E2DA]'
+          className={`flex-1 h-11 text-sm font-semibold border flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+            outOfStock || maintenanceActive
+              ? 'bg-[#E6E2DA] text-[#5C564E] border-[#E6E2DA] cursor-not-allowed'
               : addedFlash
-              ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
-              : 'bg-white text-[#111111] border-[#111111]'
+              ? 'bg-[#2D6A4F] text-white border-[#2D6A4F] cursor-pointer'
+              : 'bg-white text-[#111111] border-[#111111] cursor-pointer'
           }`}
         >
           {addedFlash ? (
@@ -1256,22 +1271,22 @@ export function ProductDetailModal({
           ) : (
             <>
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span>{outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
+              <span>{maintenanceActive ? 'In Maintenance' : outOfStock ? 'Sold Out' : 'Add to Bag'}</span>
             </>
           )}
         </button>
         <button
           type="button"
-          disabled={outOfStock}
+          disabled={outOfStock || maintenanceActive}
           onClick={handleBuyNow}
-          className={`flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-            outOfStock
-              ? 'bg-[#E6E2DA] text-[#5C564E]'
-              : 'bg-[#C9A24B] text-black hover:bg-[#B08B36]'
+          className={`flex-1 h-11 text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+            outOfStock || maintenanceActive
+              ? 'bg-[#E6E2DA] text-[#5C564E] cursor-not-allowed'
+              : 'bg-[#C9A24B] text-black hover:bg-[#B08B36] cursor-pointer'
           }`}
         >
           <ChevronsRight className="w-4 h-4 shrink-0" />
-          <span>{outOfStock ? 'Sold Out' : 'Buy Now'}</span>
+          <span>{maintenanceActive ? 'Back Soon' : outOfStock ? 'Sold Out' : 'Buy Now'}</span>
         </button>
       </div>
     </div>
