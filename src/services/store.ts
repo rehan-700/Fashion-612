@@ -88,6 +88,88 @@ import {
 import { slugifyRoutePart } from '../utils/router';
 
 // -----------------------------------------------------------------------------
+// Quota Detection & Lightweight Client Cache (Reduces Repeated Large Reads)
+// -----------------------------------------------------------------------------
+const PUBLIC_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh window
+const CACHE_KEYS = {
+  config: 'f612_cache_store_config_v1',
+  texts: 'f612_cache_site_texts_v1',
+  categories: 'f612_cache_categories_v1',
+  products: 'f612_cache_products_v1',
+} as const;
+
+const galleryMemoryCache = new Map<string, ProductGalleryImage[]>();
+let productsMemoryCache: { savedAt: number; data: Product[] } | null = null;
+let categoriesMemoryCache: { savedAt: number; data: StoreCategory[] } | null = null;
+let storeConfigMemoryCache: { savedAt: number; data: StorePublicConfig } | null = null;
+let siteTextsMemoryCache: { savedAt: number; data: StoreSiteTexts } | null = null;
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+      ? error
+      : '';
+  return (
+    /resource[-_]?exhausted/i.test(code) ||
+    /resource[-_]?exhausted/i.test(msg) ||
+    /quota\s+(limit\s+)?exceeded/i.test(msg) ||
+    /free daily (read|write|delete|update) units/i.test(msg)
+  );
+}
+
+function readLocalCache<T>(key: string): { savedAt: number; data: T } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; data?: T };
+    if (typeof parsed?.savedAt !== 'number' || parsed.data === undefined) return null;
+    return { savedAt: parsed.savedAt, data: parsed.data };
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCache<T>(key: string, data: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch {
+    // Ignore storage quota errors (e.g., if base64 product payloads exceed localStorage cap)
+  }
+}
+
+function clearLocalCache(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function invalidateProductsCache(productId?: string): void {
+  productsMemoryCache = null;
+  clearLocalCache(CACHE_KEYS.products);
+  if (productId) {
+    galleryMemoryCache.delete(productId);
+  } else {
+    galleryMemoryCache.clear();
+  }
+}
+
+function invalidateCategoriesCache(): void {
+  categoriesMemoryCache = null;
+  clearLocalCache(CACHE_KEYS.categories);
+}
+
+// -----------------------------------------------------------------------------
 // Auth & Admin Role Resolution
 // -----------------------------------------------------------------------------
 const adminCheckInFlight = new Map<string, Promise<boolean>>();
@@ -178,6 +260,11 @@ export async function checkAndClaimAdmin(user: User): Promise<boolean> {
 }
 
 export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
+  const cached = storeConfigMemoryCache || readLocalCache<StorePublicConfig>(CACHE_KEYS.config);
+  if (cached && Date.now() - cached.savedAt < PUBLIC_CACHE_TTL_MS) {
+    storeConfigMemoryCache = cached;
+    return cached.data;
+  }
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'public'));
     if (snap.exists()) {
@@ -196,7 +283,7 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
             .filter(Boolean)
             .slice(0, 50)
         : [];
-      return {
+      const result: StorePublicConfig = {
         ...merged,
         announcement: safeAnnouncement,
         whatsappNumber: waDigits,
@@ -204,10 +291,13 @@ export async function fetchStorePublicConfig(): Promise<StorePublicConfig> {
         partnerTwoPhone: p2Digits,
         hiddenCategories: hiddenCats,
       };
+      storeConfigMemoryCache = { savedAt: Date.now(), data: result };
+      writeLocalCache(CACHE_KEYS.config, result);
+      return result;
     }
-    return DEFAULT_STORE_CONFIG;
+    return cached?.data || DEFAULT_STORE_CONFIG;
   } catch {
-    return DEFAULT_STORE_CONFIG;
+    return cached?.data || DEFAULT_STORE_CONFIG;
   }
 }
 
@@ -255,12 +345,19 @@ export async function saveStorePublicConfig(
       hiddenCategories: hiddenCats,
       updatedAt: serverTimestamp(),
     });
+    storeConfigMemoryCache = null;
+    clearLocalCache(CACHE_KEYS.config);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function fetchSiteTexts(): Promise<StoreSiteTexts> {
+  const cached = siteTextsMemoryCache || readLocalCache<StoreSiteTexts>(CACHE_KEYS.texts);
+  if (cached && Date.now() - cached.savedAt < PUBLIC_CACHE_TTL_MS) {
+    siteTextsMemoryCache = cached;
+    return cached.data;
+  }
   try {
     const snap = await getDoc(doc(db, 'storeConfig', 'texts'));
     if (snap.exists()) {
@@ -284,11 +381,13 @@ export async function fetchSiteTexts(): Promise<StoreSiteTexts> {
           (merged as unknown as Record<string, unknown>)[k] = DEFAULT_SITE_TEXTS[k];
         }
       }
+      siteTextsMemoryCache = { savedAt: Date.now(), data: merged };
+      writeLocalCache(CACHE_KEYS.texts, merged);
       return merged;
     }
-    return DEFAULT_SITE_TEXTS;
+    return cached?.data || DEFAULT_SITE_TEXTS;
   } catch {
-    return DEFAULT_SITE_TEXTS;
+    return cached?.data || DEFAULT_SITE_TEXTS;
   }
 }
 
@@ -328,6 +427,8 @@ export async function saveSiteTexts(
       footerSubline: (texts.footerSubline || '').slice(0, 120),
       updatedAt: serverTimestamp(),
     });
+    siteTextsMemoryCache = null;
+    clearLocalCache(CACHE_KEYS.texts);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -428,14 +529,22 @@ export async function syncPartnerContactOnProducts(
 // Storefront Categories (Public Read, Admin Write)
 // -----------------------------------------------------------------------------
 export async function fetchPublicCategories(): Promise<StoreCategory[]> {
+  const cached = categoriesMemoryCache || readLocalCache<StoreCategory[]>(CACHE_KEYS.categories);
+  if (cached && Date.now() - cached.savedAt < PUBLIC_CACHE_TTL_MS) {
+    categoriesMemoryCache = cached;
+    return cached.data;
+  }
   try {
     const q = query(collection(db, 'categories'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs
+    const list = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<StoreCategory, 'id'>) }))
       .sort((a, b) => (a.sortOrder ?? 100) - (b.sortOrder ?? 100) || a.name.localeCompare(b.name));
+    categoriesMemoryCache = { savedAt: Date.now(), data: list };
+    writeLocalCache(CACHE_KEYS.categories, list);
+    return list;
   } catch {
-    return [];
+    return cached?.data || [];
   }
 }
 
@@ -470,6 +579,7 @@ export async function saveCategoryAdmin(
     } else {
       await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
     }
+    invalidateCategoriesCache();
     return {
       id,
       name: cleanName,
@@ -485,6 +595,7 @@ export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
   const path = `categories/${categoryId}`;
   try {
     await deleteDoc(doc(db, 'categories', categoryId));
+    invalidateCategoriesCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -549,6 +660,8 @@ export async function ensureCategoriesExistAdmin(
 // -----------------------------------------------------------------------------
 export async function fetchProductGallery(productId: string): Promise<ProductGalleryImage[]> {
   if (!productId) return [];
+  const mem = galleryMemoryCache.get(productId);
+  if (mem) return mem;
   try {
     const q = query(
       collection(db, 'products', productId, 'gallery'),
@@ -556,7 +669,7 @@ export async function fetchProductGallery(productId: string): Promise<ProductGal
       limit(300)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const list = snap.docs.map((d) => {
       const data = d.data() as Omit<ProductGalleryImage, 'id'>;
       return {
         id: d.id,
@@ -566,6 +679,8 @@ export async function fetchProductGallery(productId: string): Promise<ProductGal
         createdAt: data.createdAt,
       };
     });
+    galleryMemoryCache.set(productId, list);
+    return list;
   } catch {
     return [];
   }
@@ -649,7 +764,9 @@ export async function saveProductGalleryAdmin(
       await batch.commit();
     }
     void ops;
-    return cleanItems.map((i) => ({ id: i.id, color: i.color, imageUrl: i.imageUrl, sortOrder: i.sortOrder }));
+    const saved = cleanItems.map((i) => ({ id: i.id, color: i.color, imageUrl: i.imageUrl, sortOrder: i.sortOrder }));
+    galleryMemoryCache.set(productId, saved);
+    return saved;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `products/${productId}/gallery`);
   }
@@ -693,7 +810,12 @@ function stripLegacyFakeSeedRating(p: Product): Product {
   return p;
 }
 
-export async function fetchPublicProducts(): Promise<Product[]> {
+export async function fetchPublicProducts(options?: { forceRefresh?: boolean }): Promise<Product[]> {
+  const cached = productsMemoryCache || readLocalCache<Product[]>(CACHE_KEYS.products);
+  if (!options?.forceRefresh && cached && Date.now() - cached.savedAt < PUBLIC_CACHE_TTL_MS) {
+    productsMemoryCache = cached;
+    return cached.data;
+  }
   try {
     const q = query(
       collection(db, 'products'),
@@ -701,12 +823,18 @@ export async function fetchPublicProducts(): Promise<Product[]> {
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs
+    const list = snap.docs
       .map((d) => stripPrivateProductFields({ id: d.id, ...(d.data() as Record<string, unknown>) }))
       .filter((p) => isCustomerVisibleProduct(p))
       .map((p) => stripLegacyFakeSeedRating(p));
-  } catch {
-    return [];
+    productsMemoryCache = { savedAt: Date.now(), data: list };
+    writeLocalCache(CACHE_KEYS.products, list);
+    return list;
+  } catch (error) {
+    if (cached && cached.data.length > 0) {
+      return cached.data;
+    }
+    throw error;
   }
 }
 
@@ -1147,6 +1275,7 @@ export async function saveProductAdmin(
       }
     }
     await batch.commit();
+    invalidateProductsCache(product.id);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, failPath);
   }
@@ -1283,6 +1412,7 @@ export async function setProductStatusAdmin(
       archived: status === 'hidden',
       updatedAt: serverTimestamp(),
     });
+    invalidateProductsCache(productId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1362,6 +1492,7 @@ export async function deleteProductAdmin(productId: string): Promise<void> {
     batch.delete(doc(db, 'products', productId));
     batch.delete(doc(db, 'productCosts', productId));
     await batch.commit();
+    invalidateProductsCache(productId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

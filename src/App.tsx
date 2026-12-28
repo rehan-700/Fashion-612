@@ -52,6 +52,7 @@ import {
   fetchStorePublicConfig,
   fetchUserProfile,
   fetchWishlistIds,
+  isFirestoreQuotaError,
   toggleWishlistDoc,
 } from './services/store';
 import {
@@ -140,6 +141,7 @@ function FashionStoreApp() {
   const [products, setProducts] = useState<Product[]>([]);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
+  const [catalogQuotaExceeded, setCatalogQuotaExceeded] = useState(false);
 
   const [activeCategory, setActiveCategory] = useState<ProductCategory | 'All'>('All');
   const [collectionTag, setCollectionTag] = useState<'all' | 'new' | 'sale' | 'bestsellers'>('all');
@@ -238,13 +240,15 @@ function FashionStoreApp() {
     }
   }, [route.view]);
 
-  const refreshCatalog = useCallback(async () => {
+  const refreshCatalog = useCallback(async (forceRefresh = false) => {
     try {
       setCatalogError(false);
-      const live = await fetchPublicProducts();
+      setCatalogQuotaExceeded(false);
+      const live = await fetchPublicProducts({ forceRefresh });
       setProducts(live);
-    } catch {
+    } catch (error) {
       setCatalogError(true);
+      setCatalogQuotaExceeded(isFirestoreQuotaError(error));
       setProducts([]);
     } finally {
       setCatalogLoaded(true);
@@ -1594,14 +1598,18 @@ function FashionStoreApp() {
               ) : catalogError ? (
                 <div className="py-14 px-4 text-center bg-white border border-[#E6E2DA] space-y-3">
                   <h2 className="font-display text-2xl text-[#111111]">
-                    Could not load products
+                    {catalogQuotaExceeded
+                      ? 'Daily database read limit reached'
+                      : 'Could not load products'}
                   </h2>
-                  <p className="text-sm text-[#5C564E]">
-                    Please check your connection and try again.
+                  <p className="text-sm text-[#5C564E] max-w-md mx-auto">
+                    {catalogQuotaExceeded
+                      ? 'Your products and categories are still safely stored in Firebase and were not deleted. The free daily read quota resets automatically at midnight Pacific Time.'
+                      : 'Please check your connection and try again.'}
                   </p>
                   <button
                     type="button"
-                    onClick={refreshCatalog}
+                    onClick={() => refreshCatalog(true)}
                     className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black cursor-pointer"
                   >
                     Retry
