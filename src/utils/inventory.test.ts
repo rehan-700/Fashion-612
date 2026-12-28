@@ -6,6 +6,7 @@ import {
   canTransitionOrderStatus,
   computeVariantAvailable,
   filterAndSortCatalog,
+  formatColorAwareProductTitle,
   formatProductCode,
   getActiveColorOptions,
   getCartItemKey,
@@ -407,4 +408,38 @@ test('getGalleryImagesForColor strictly isolates photos per colour and never mix
   assert.deepEqual(getGalleryImagesForColor(polo, 'White', gallery), ['/white-1.jpg', '/white-2.jpg']);
 });
 
+test('formatColorAwareProductTitle swaps colour word in title when another colour is selected', () => {
+  const polo: Product = {
+    ...sampleProducts[0],
+    name: "Premium Men's Brown Polo T-Shirt",
+    color: 'Brown',
+    colorOptions: [
+      { name: 'Brown', hex: '#6F4E37', active: true, sortOrder: 0 },
+      { name: 'Black', hex: '#161616', active: true, sortOrder: 1 },
+      { name: 'White', hex: '#FFFFFF', active: true, sortOrder: 2 },
+      { name: 'Beige', hex: '#DCC9B1', active: true, sortOrder: 3 },
+    ],
+  };
 
+  assert.equal(formatColorAwareProductTitle(polo, 'Brown'), "Premium Men's Brown Polo T-Shirt");
+  assert.equal(formatColorAwareProductTitle(polo, 'Black'), "Premium Men's Black Polo T-Shirt");
+  assert.equal(formatColorAwareProductTitle(polo, 'Beige'), "Premium Men's Beige Polo T-Shirt");
+  assert.equal(formatColorAwareProductTitle(polo, 'Standard'), "Premium Men's Brown Polo T-Shirt");
+
+  // Preserve uppercase / lowercase style
+  const upperTitle: Product = { ...polo, name: 'BROWN POLO TSHIRT' };
+  assert.equal(formatColorAwareProductTitle(upperTitle, 'Black'), 'BLACK POLO TSHIRT');
+
+  // Product without colour word in title stays untouched
+  const neutralTitle: Product = { ...polo, name: "Premium Men's Polo T-Shirt" };
+  assert.equal(formatColorAwareProductTitle(neutralTitle, 'Black'), "Premium Men's Polo T-Shirt");
+
+  // Single-colour product stays untouched
+  const singleColor: Product = {
+    ...sampleProducts[0],
+    name: "Men's Brown Polo T-Shirt",
+    color: 'Brown',
+    colorOptions: [{ name: 'Brown', hex: '#6F4E37', active: true, sortOrder: 0 }],
+  };
+  assert.equal(formatColorAwareProductTitle(singleColor, 'Black'), "Men's Brown Polo T-Shirt");
+});

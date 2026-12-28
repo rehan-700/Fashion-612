@@ -309,6 +309,7 @@ export function AdminView({
   const [customSizeInput, setCustomSizeInput] = useState('');
   const [sizeInputError, setSizeInputError] = useState('');
   const [prodVariants, setProdVariants] = useState<ProductVariant[]>([]);
+  const [bulkColorStock, setBulkColorStock] = useState<Record<string, string>>({});
   const [prodManualOOS, setProdManualOOS] = useState(false);
   const [prodArchived, setProdArchived] = useState(false);
   const [prodGallery, setProdGallery] = useState<Array<{ id?: string; color: string; imageUrl: string }>>([]);
@@ -728,6 +729,7 @@ export function AdminView({
     setCustomSizeInput('');
     setSizeInputError('');
     setProdVariants(buildDefaultVariants(['S', 'M', 'L', 'XL'], ['Standard'], 10));
+    setBulkColorStock({});
     setProdManualOOS(false);
     setProdArchived(false);
     setProdGallery([]);
@@ -819,6 +821,7 @@ export function AdminView({
     setCustomSizeInput('');
     setSizeInputError('');
     setProdVariants(getResolvedVariants(p));
+    setBulkColorStock({});
     setProdManualOOS(Boolean(p.manualOutOfStock));
     setProdArchived(Boolean(p.archived));
     const initColor = colorsList[0] === 'Standard' ? '' : (colorsList[0] || '');
@@ -944,6 +947,107 @@ export function AdminView({
       return existing ? { ...existing, size: nv.size, color: nv.color } : nv;
     });
     setProdVariants(fresh);
+  };
+
+  const getDraftVariant = (color: string, size: string): ProductVariant => {
+    const id = buildVariantId(size, color);
+    const found = prodVariants.find((v) => v.variantId === id);
+    if (found) return found;
+    return {
+      variantId: id,
+      size,
+      color,
+      physicalStock: 0,
+      reservedStock: 0,
+      manualOutOfStock: false,
+      lowStockThreshold: 5,
+    };
+  };
+
+  const syncTotalStockFromVariants = (nextVariants: ProductVariant[]) => {
+    const validColors = new Set(
+      prodColorOptions
+        .map((o) => o.name.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const validSizes = new Set(
+      (prodSizes.length > 0 ? prodSizes : ['Free Size']).map((s) => s.trim().toLowerCase())
+    );
+    const totalAvail = nextVariants
+      .filter((v) => {
+        const cMatch = validColors.size === 0 || validColors.has(v.color.trim().toLowerCase());
+        const sMatch = validSizes.has(v.size.trim().toLowerCase());
+        return cMatch && sMatch;
+      })
+      .reduce((sum, v) => sum + computeVariantAvailable(v), 0);
+    setProdStock(String(totalAvail));
+  };
+
+  const handleSetVariantStock = (color: string, size: string, nextPhysical: number) => {
+    const safeVal = Math.max(0, Math.min(100000, Math.round(nextPhysical || 0)));
+    const id = buildVariantId(size, color);
+    setProdVariants((prev) => {
+      const exists = prev.some((v) => v.variantId === id);
+      const next = exists
+        ? prev.map((v) =>
+            v.variantId === id
+              ? {
+                  ...v,
+                  size,
+                  color,
+                  physicalStock: safeVal,
+                  ...(safeVal > 0 ? { manualOutOfStock: false } : {}),
+                }
+              : v
+          )
+        : [
+            ...prev,
+            {
+              variantId: id,
+              size,
+              color,
+              physicalStock: safeVal,
+              reservedStock: 0,
+              manualOutOfStock: false,
+              lowStockThreshold: 5,
+            },
+          ];
+      syncTotalStockFromVariants(next);
+      return next;
+    });
+  };
+
+  const handleApplyBulkStockForColor = (color: string, qty: number) => {
+    const safeVal = Math.max(0, Math.min(100000, Math.round(qty || 0)));
+    const sizes = prodSizes.length > 0 ? prodSizes : ['Free Size'];
+    setProdVariants((prev) => {
+      let next = [...prev];
+      for (const size of sizes) {
+        const id = buildVariantId(size, color);
+        const idx = next.findIndex((v) => v.variantId === id);
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            size,
+            color,
+            physicalStock: safeVal,
+            ...(safeVal > 0 ? { manualOutOfStock: false } : {}),
+          };
+        } else {
+          next.push({
+            variantId: id,
+            size,
+            color,
+            physicalStock: safeVal,
+            reservedStock: 0,
+            manualOutOfStock: false,
+            lowStockThreshold: 5,
+          });
+        }
+      }
+      syncTotalStockFromVariants(next);
+      return next;
+    });
   };
 
   const handleGalleryFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1083,9 +1187,15 @@ export function AdminView({
       return;
     }
     const cleanSizes = prodSizes.length > 0 ? prodSizes.slice(0, MAX_PRODUCT_SIZES) : ['Free Size'];
+    const hasExistingMatrix = !editingProdIsNew && prodVariants.length > 0;
     const mergedVariants = buildDefaultVariants(cleanSizes, allColorNames, stockNum).map((nv) => {
       const existing = prodVariants.find((ev) => ev.variantId === nv.variantId);
-      return existing ? { ...existing, size: nv.size, color: nv.color } : nv;
+      if (existing) {
+        return { ...existing, size: nv.size, color: nv.color };
+      }
+      // On existing products with a saved variant matrix, keep any untouched new colour/size at 0
+      // (matching what the Stock by Colour & Size table displays) rather than silently taking remainder math.
+      return hasExistingMatrix ? { ...nv, physicalStock: 0 } : nv;
     });
     const finalVariants = mergedVariants.length > 0 ? mergedVariants : buildDefaultVariants(cleanSizes, allColorNames, stockNum);
     const totalAvailable = finalVariants.reduce((sum, v) => sum + computeVariantAvailable(v), 0);
@@ -2449,6 +2559,167 @@ export function AdminView({
                             </div>
                           ))}
                         </div>
+
+                        {/* Inline Stock by Colour & Size editor so admins can easily restock any colour */}
+                        {(() => {
+                          const namedColors = prodColorOptions.filter((o) => o.name.trim().length > 0);
+                          const sizesForStock = prodSizes.length > 0 ? prodSizes : ['Free Size'];
+                          if (namedColors.length === 0) return null;
+                          const oosColorNames = namedColors
+                            .filter((opt) => opt.active !== false)
+                            .filter((opt) => {
+                              const tot = sizesForStock.reduce(
+                                (sum, sz) => sum + computeVariantAvailable(getDraftVariant(opt.name.trim(), sz)),
+                                0
+                              );
+                              return tot <= 0;
+                            })
+                            .map((opt) => opt.name.trim());
+                          return (
+                            <div className="mt-3 pt-3 border-t border-[#E6E2DA] space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <span className="block text-xs font-semibold text-[#111111]">
+                                    Stock by Colour &amp; Size
+                                  </span>
+                                  <p className="text-[11px] text-[#5C564E]">
+                                    Set stock for each colour and size directly. Total stock updates automatically.
+                                  </p>
+                                </div>
+                                <span className="text-[11px] font-semibold text-[#111111] tabular-nums bg-white border border-[#DCD6CC] px-2.5 py-1">
+                                  Total: {namedColors.reduce((allSum, opt) => allSum + sizesForStock.reduce((s, sz) => s + computeVariantAvailable(getDraftVariant(opt.name.trim(), sz)), 0), 0)}
+                                </span>
+                              </div>
+
+                              {oosColorNames.length > 0 && (
+                                <p className="text-[11px] font-medium text-[#9E2A2B] bg-[#FDF2F2] border border-[#F5C2C2] px-2.5 py-1.5">
+                                  Out of stock right now: <strong>{oosColorNames.join(', ')}</strong>. Enter a quantity below or tap <strong>+10 all</strong> to restock.
+                                </p>
+                              )}
+
+                              <div className="space-y-2">
+                                {namedColors.map((opt, cIdx) => {
+                                  const colorName = opt.name.trim();
+                                  const hex = normalizeHexColor(opt.hex, colorName);
+                                  const light = isLightSwatchHex(hex);
+                                  const colorTotal = sizesForStock.reduce(
+                                    (sum, sz) => sum + computeVariantAvailable(getDraftVariant(colorName, sz)),
+                                    0
+                                  );
+                                  const bulkVal = bulkColorStock[colorName] ?? '10';
+                                  return (
+                                    <div
+                                      key={`stock-color-${cIdx}-${colorName}`}
+                                      className={`bg-white border p-2.5 space-y-2 ${
+                                        colorTotal <= 0 && opt.active !== false
+                                          ? 'border-[#E2B4B4]'
+                                          : 'border-[#DCD6CC]'
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span
+                                            className={`w-4 h-4 rounded-full border shrink-0 ${
+                                              light ? 'border-[#BDB5A8]' : 'border-black/15'
+                                            }`}
+                                            style={{ backgroundColor: hex }}
+                                            aria-hidden="true"
+                                          />
+                                          <span className="text-xs font-semibold text-[#111111] truncate">
+                                            {colorName}
+                                          </span>
+                                          <span
+                                            className={`text-[10px] font-semibold px-1.5 py-0.5 tabular-nums ${
+                                              colorTotal <= 0
+                                                ? 'bg-[#FDF2F2] text-[#9E2A2B]'
+                                                : 'bg-[#2D6A4F]/10 text-[#2D6A4F]'
+                                            }`}
+                                          >
+                                            {colorTotal <= 0 ? 'Out of stock' : `${colorTotal} in stock`}
+                                          </span>
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            max={10000}
+                                            value={bulkVal}
+                                            onChange={(e) =>
+                                              setBulkColorStock((prev) => ({
+                                                ...prev,
+                                                [colorName]: e.target.value,
+                                              }))
+                                            }
+                                            aria-label={`Set all sizes stock for ${colorName}`}
+                                            className="w-14 border border-[#E6E2DA] px-2 py-1 text-[11px] tabular-nums focus:outline-none focus:border-[#111111]"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleApplyBulkStockForColor(colorName, Number(bulkVal) || 0)
+                                            }
+                                            className="px-2 py-1 bg-black text-white text-[10px] font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer"
+                                          >
+                                            Set all
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleApplyBulkStockForColor(colorName, 10)}
+                                            className="px-2 py-1 border border-[#DCD6CC] bg-[#FAF9F6] text-[#111111] text-[10px] font-semibold hover:border-[#111111] transition-colors cursor-pointer"
+                                          >
+                                            +10 all
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap gap-2">
+                                        {sizesForStock.map((sz) => {
+                                          const v = getDraftVariant(colorName, sz);
+                                          const avail = computeVariantAvailable(v);
+                                          return (
+                                            <label
+                                              key={`stock-cell-${colorName}-${sz}`}
+                                              className="flex flex-col gap-0.5 text-[10px] text-[#5C564E]"
+                                            >
+                                              <span className="font-semibold text-[#111111] flex items-center gap-1">
+                                                <span>{sz}</span>
+                                                {v.reservedStock > 0 && (
+                                                  <span className="text-[9px] text-[#A68232]">
+                                                    ({v.reservedStock} res)
+                                                  </span>
+                                                )}
+                                              </span>
+                                              <input
+                                                type="number"
+                                                min={0}
+                                                max={100000}
+                                                value={v.physicalStock}
+                                                onChange={(e) =>
+                                                  handleSetVariantStock(
+                                                    colorName,
+                                                    sz,
+                                                    Math.max(0, Number(e.target.value) || 0)
+                                                  )
+                                                }
+                                                aria-label={`Stock for ${colorName} size ${sz}`}
+                                                className={`w-16 border px-2 py-1 text-xs font-medium tabular-nums focus:outline-none focus:border-[#111111] ${
+                                                  avail <= 0
+                                                    ? 'border-[#E2B4B4] bg-[#FDF2F2] text-[#9E2A2B]'
+                                                    : 'border-[#E6E2DA] bg-white text-[#111111]'
+                                                }`}
+                                              />
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1">Label (optional)</label>

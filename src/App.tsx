@@ -13,7 +13,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -43,7 +43,7 @@ import {
   StoreSiteTexts,
   UserProfile,
 } from './types';
-import { auth, googleProvider, testConnection } from './firebase';
+import { auth, googleProvider } from './firebase';
 import {
   checkAndClaimAdmin,
   fetchPublicCategories,
@@ -53,6 +53,7 @@ import {
   fetchUserProfile,
   fetchWishlistIds,
   isFirestoreQuotaError,
+  readCachedPublicSnapshot,
   toggleWishlistDoc,
 } from './services/store';
 import {
@@ -102,11 +103,29 @@ import { ProductCard } from './components/ProductCard';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { CartDrawer } from './components/CartDrawer';
 import { AuthActionResult, LoginView } from './components/LoginView';
-import { AccountView } from './components/AccountView';
-import { GuestTrackOrderView } from './components/GuestTrackOrderView';
-import { AdminView } from './components/AdminView';
 import { AuthOnboardingGate } from './components/AuthOnboardingGate';
-import { LegalPageView } from './components/LegalPageView';
+
+// Lazy-load secondary/heavy views so shoppers never download the Admin panel or XLSX bundle on initial load
+const AccountView = lazy(() =>
+  import('./components/AccountView').then((m) => ({ default: m.AccountView }))
+);
+const GuestTrackOrderView = lazy(() =>
+  import('./components/GuestTrackOrderView').then((m) => ({ default: m.GuestTrackOrderView }))
+);
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView }))
+);
+const LegalPageView = lazy(() =>
+  import('./components/LegalPageView').then((m) => ({ default: m.LegalPageView }))
+);
+
+function RouteLoadingFallback({ label = 'Loading...' }: { label?: string }) {
+  return (
+    <section className="max-w-4xl mx-auto px-4 py-16 text-center text-sm text-[#5C564E]">
+      {label}
+    </section>
+  );
+}
 
 const CART_STORAGE_KEY = 'fashion612_cart_v1';
 const WISHLIST_STORAGE_KEY = 'fashion612_wishlist_v1';
@@ -138,11 +157,20 @@ function FashionStoreApp() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileReady, setProfileReady] = useState(false);
 
-  const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(DEFAULT_STORE_CONFIG);
-  const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(DEFAULT_SITE_TEXTS);
-  const [customCategories, setCustomCategories] = useState<StoreCategory[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [cachedBoot] = useState(() => readCachedPublicSnapshot());
+  const [storeConfig, setStoreConfig] = useState<StorePublicConfig>(
+    () => cachedBoot.config ?? DEFAULT_STORE_CONFIG
+  );
+  const [siteTexts, setSiteTexts] = useState<StoreSiteTexts>(
+    () => cachedBoot.texts ?? DEFAULT_SITE_TEXTS
+  );
+  const [customCategories, setCustomCategories] = useState<StoreCategory[]>(
+    () => cachedBoot.categories ?? []
+  );
+  const [products, setProducts] = useState<Product[]>(() => cachedBoot.products ?? []);
+  const [catalogLoaded, setCatalogLoaded] = useState<boolean>(
+    () => Boolean(cachedBoot.products && cachedBoot.products.length > 0)
+  );
   const [catalogError, setCatalogError] = useState(false);
   const [catalogQuotaExceeded, setCatalogQuotaExceeded] = useState(false);
   const [maintenanceTick, setMaintenanceTick] = useState(() => Date.now());
@@ -251,17 +279,23 @@ function FashionStoreApp() {
       const live = await fetchPublicProducts({ forceRefresh });
       setProducts(live);
     } catch (error) {
-      setCatalogError(true);
-      setCatalogQuotaExceeded(isFirestoreQuotaError(error));
-      setProducts([]);
+      const quotaHit = isFirestoreQuotaError(error);
+      setCatalogQuotaExceeded(quotaHit);
+      setProducts((prev) => {
+        if (prev.length > 0 && !forceRefresh) {
+          // Keep cached catalog visible instead of blanking out returning visitors
+          return prev;
+        }
+        setCatalogError(true);
+        return [];
+      });
     } finally {
       setCatalogLoaded(true);
     }
   }, []);
 
-  // Boot connection check + public catalog, categories, store config & editable texts
+  // Boot public catalog, categories, store config & editable texts in parallel (skipping extra test ping)
   useEffect(() => {
-    testConnection();
     fetchStorePublicConfig().then((cfg) => setStoreConfig(cfg));
     fetchSiteTexts().then((texts) => setSiteTexts(texts));
     fetchPublicCategories().then((cats) => setCustomCategories(cats));
@@ -949,17 +983,19 @@ function FashionStoreApp() {
 
   if (route.view === 'admin' && user && isAdmin) {
     return (
-      <AdminView
-        user={user}
-        storeConfig={storeConfig}
-        siteTexts={siteTexts}
-        onStoreConfigChanged={setStoreConfig}
-        onSiteTextsChanged={setSiteTexts}
-        onCategoriesChanged={setCustomCategories}
-        onCatalogChanged={refreshCatalog}
-        onBackToStore={() => navigatePath('/')}
-        onSignOut={handleSignOut}
-      />
+      <Suspense fallback={<RouteLoadingFallback label="Loading Partner Admin..." />}>
+        <AdminView
+          user={user}
+          storeConfig={storeConfig}
+          siteTexts={siteTexts}
+          onStoreConfigChanged={setStoreConfig}
+          onSiteTextsChanged={setSiteTexts}
+          onCategoriesChanged={setCustomCategories}
+          onCatalogChanged={refreshCatalog}
+          onBackToStore={() => navigatePath('/')}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
     );
   }
 
@@ -1122,13 +1158,15 @@ function FashionStoreApp() {
 
         {/* Policy / Legal / Contact Pages */}
         {route.view === 'legal' && (
-          <LegalPageView
-            page={route.legalPage}
-            storeConfig={storeConfig}
-            siteTexts={siteTexts}
-            onSelectPage={(next: LegalPageId) => navigatePath(buildLegalPath(next))}
-            onBack={() => navigatePath('/')}
-          />
+          <Suspense fallback={<RouteLoadingFallback label="Loading page..." />}>
+            <LegalPageView
+              page={route.legalPage}
+              storeConfig={storeConfig}
+              siteTexts={siteTexts}
+              onSelectPage={(next: LegalPageId) => navigatePath(buildLegalPath(next))}
+              onBack={() => navigatePath('/')}
+            />
+          </Suspense>
         )}
 
         {/* Dedicated Full-Page Product View (/product/:slug) */}
@@ -1189,81 +1227,87 @@ function FashionStoreApp() {
               Loading your orders...
             </section>
           ) : user && user.emailVerified ? (
-            <AccountView
-              user={user}
-              profile={profile}
-              isAdmin={isAdmin}
-              products={products}
-              wishlistIds={wishlistIds}
-              storeConfig={storeConfig}
-              siteTexts={siteTexts}
-              initialTab="orders"
-              ordersRefreshKey={ordersRefreshKey}
-              needsOnboarding={
-                !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
-              }
-              onTabChange={(nextTab) => {
-                setAccountTab(nextTab);
-                navigatePath(
-                  nextTab === 'orders'
-                    ? '/my-orders'
-                    : nextTab === 'wishlist'
-                    ? '/wishlist'
-                    : '/account'
-                );
-              }}
-              onBack={() => navigatePath('/')}
-              onSignOut={handleSignOut}
-              onOpenAdmin={() => navigatePath('/admin')}
-              onSelectProduct={handleOpenProduct}
-              onToggleWishlist={handleToggleWishlist}
-              onQuickAdd={(p) =>
-                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
-              }
-              onProfileSaved={setProfile}
-            />
+            <Suspense fallback={<RouteLoadingFallback label="Loading your orders..." />}>
+              <AccountView
+                user={user}
+                profile={profile}
+                isAdmin={isAdmin}
+                products={products}
+                wishlistIds={wishlistIds}
+                storeConfig={storeConfig}
+                siteTexts={siteTexts}
+                initialTab="orders"
+                ordersRefreshKey={ordersRefreshKey}
+                needsOnboarding={
+                  !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
+                }
+                onTabChange={(nextTab) => {
+                  setAccountTab(nextTab);
+                  navigatePath(
+                    nextTab === 'orders'
+                      ? '/my-orders'
+                      : nextTab === 'wishlist'
+                      ? '/wishlist'
+                      : '/account'
+                  );
+                }}
+                onBack={() => navigatePath('/')}
+                onSignOut={handleSignOut}
+                onOpenAdmin={() => navigatePath('/admin')}
+                onSelectProduct={handleOpenProduct}
+                onToggleWishlist={handleToggleWishlist}
+                onQuickAdd={(p) =>
+                  handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+                }
+                onProfileSaved={setProfile}
+              />
+            </Suspense>
           ) : (
-            <GuestTrackOrderView
-              onBack={() => navigatePath('/')}
-              onOpenLogin={() => navigatePath('/login')}
-            />
+            <Suspense fallback={<RouteLoadingFallback label="Loading order tracker..." />}>
+              <GuestTrackOrderView
+                onBack={() => navigatePath('/')}
+                onOpenLogin={() => navigatePath('/login')}
+              />
+            </Suspense>
           )
         )}
 
         {/* Wishlist */}
         {route.view === 'wishlist' && (
           user && user.emailVerified ? (
-            <AccountView
-              user={user}
-              profile={profile}
-              isAdmin={isAdmin}
-              products={products}
-              wishlistIds={wishlistIds}
-              storeConfig={storeConfig}
-              siteTexts={siteTexts}
-              initialTab="wishlist"
-              ordersRefreshKey={ordersRefreshKey}
-              needsOnboarding={false}
-              onTabChange={(nextTab) => {
-                setAccountTab(nextTab);
-                navigatePath(
-                  nextTab === 'orders'
-                    ? '/my-orders'
-                    : nextTab === 'wishlist'
-                    ? '/wishlist'
-                    : '/account'
-                );
-              }}
-              onBack={() => navigatePath('/')}
-              onSignOut={handleSignOut}
-              onOpenAdmin={() => navigatePath('/admin')}
-              onSelectProduct={handleOpenProduct}
-              onToggleWishlist={handleToggleWishlist}
-              onQuickAdd={(p) =>
-                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
-              }
-              onProfileSaved={setProfile}
-            />
+            <Suspense fallback={<RouteLoadingFallback label="Loading wishlist..." />}>
+              <AccountView
+                user={user}
+                profile={profile}
+                isAdmin={isAdmin}
+                products={products}
+                wishlistIds={wishlistIds}
+                storeConfig={storeConfig}
+                siteTexts={siteTexts}
+                initialTab="wishlist"
+                ordersRefreshKey={ordersRefreshKey}
+                needsOnboarding={false}
+                onTabChange={(nextTab) => {
+                  setAccountTab(nextTab);
+                  navigatePath(
+                    nextTab === 'orders'
+                      ? '/my-orders'
+                      : nextTab === 'wishlist'
+                      ? '/wishlist'
+                      : '/account'
+                  );
+                }}
+                onBack={() => navigatePath('/')}
+                onSignOut={handleSignOut}
+                onOpenAdmin={() => navigatePath('/admin')}
+                onSelectProduct={handleOpenProduct}
+                onToggleWishlist={handleToggleWishlist}
+                onQuickAdd={(p) =>
+                  handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+                }
+                onProfileSaved={setProfile}
+              />
+            </Suspense>
           ) : (
             <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-12">
               <button
@@ -1337,39 +1381,41 @@ function FashionStoreApp() {
               Loading your account...
             </section>
           ) : user ? (
-            <AccountView
-              user={user}
-              profile={profile}
-              isAdmin={isAdmin}
-              products={products}
-              wishlistIds={wishlistIds}
-              storeConfig={storeConfig}
-              siteTexts={siteTexts}
-              initialTab={accountTab}
-              ordersRefreshKey={ordersRefreshKey}
-              needsOnboarding={
-                !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
-              }
-              onTabChange={(nextTab) => {
-                setAccountTab(nextTab);
-                navigatePath(
-                  nextTab === 'orders'
-                    ? '/my-orders'
-                    : nextTab === 'wishlist'
-                    ? '/wishlist'
-                    : '/account'
-                );
-              }}
-              onBack={() => navigatePath('/')}
-              onSignOut={handleSignOut}
-              onOpenAdmin={() => navigatePath('/admin')}
-              onSelectProduct={handleOpenProduct}
-              onToggleWishlist={handleToggleWishlist}
-              onQuickAdd={(p) =>
-                handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
-              }
-              onProfileSaved={setProfile}
-            />
+            <Suspense fallback={<RouteLoadingFallback label="Loading your account..." />}>
+              <AccountView
+                user={user}
+                profile={profile}
+                isAdmin={isAdmin}
+                products={products}
+                wishlistIds={wishlistIds}
+                storeConfig={storeConfig}
+                siteTexts={siteTexts}
+                initialTab={accountTab}
+                ordersRefreshKey={ordersRefreshKey}
+                needsOnboarding={
+                  !profile?.phone || !profile?.address || !profile?.pincode || !profile?.termsAccepted
+                }
+                onTabChange={(nextTab) => {
+                  setAccountTab(nextTab);
+                  navigatePath(
+                    nextTab === 'orders'
+                      ? '/my-orders'
+                      : nextTab === 'wishlist'
+                      ? '/wishlist'
+                      : '/account'
+                  );
+                }}
+                onBack={() => navigatePath('/')}
+                onSignOut={handleSignOut}
+                onOpenAdmin={() => navigatePath('/admin')}
+                onSelectProduct={handleOpenProduct}
+                onToggleWishlist={handleToggleWishlist}
+                onQuickAdd={(p) =>
+                  handleAddToBag(p, p.sizes[0] || 'Free Size', getPrimaryColor(p))
+                }
+                onProfileSaved={setProfile}
+              />
+            </Suspense>
           ) : (
             <LoginView
               initialMode="signin"

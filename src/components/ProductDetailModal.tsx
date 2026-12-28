@@ -35,6 +35,7 @@ import {
   resolveLivePartnerContact,
 } from '../utils/commerce';
 import {
+  formatColorAwareProductTitle,
   getActiveColorOptions,
   getColorAvailableStock,
   getColorOptionByName,
@@ -187,6 +188,7 @@ export function ProductDetailModal({
 
   const activeColorOptions = getActiveColorOptions(product);
   const chosenColor = selectedColor || '';
+  const displayTitle = formatColorAwareProductTitle(product, chosenColor);
   const chosenColorOpt = getColorOptionByName(product, chosenColor);
   const chosenSize = selectedSize || '';
   const sizesList = product.sizes?.length ? product.sizes : ['Free Size'];
@@ -218,7 +220,7 @@ export function ProductDetailModal({
   );
   const productWaUrl = buildWhatsAppProductUrl(
     liveContact.phone,
-    product.name,
+    displayTitle,
     effectivePrice,
     chosenSize || sizesList[0] || 'Free Size',
     chosenColor && chosenColor !== 'Standard' ? chosenColor : undefined
@@ -388,8 +390,8 @@ export function ProductDetailModal({
 
   const handleCopySpecs = async () => {
     const lines = [
-      `${product.name} (${publicCode})`,
-      `Price: ${formatINR(product.price)}`,
+      `${displayTitle} (${publicCode})`,
+      `Price: ${formatINR(effectivePrice)}`,
       ...highlightItems.map((i) => `${i.label}: ${i.value}`),
       ...additionalDetailItems.filter((i) => i.label !== 'Product Code').map((i) => `${i.label}: ${i.value}`),
     ];
@@ -409,9 +411,13 @@ export function ProductDetailModal({
         ? `${window.location.origin}${sharePath}`
         : sharePath;
     const colourNote =
-      chosenColor && chosenColor !== 'Standard' ? ` (${chosenColor})` : '';
-    const shareTitle = `${product.name}${colourNote} — Fashion 612`;
-    const shareText = `Check out ${product.name}${colourNote} for ${formatINR(effectivePrice)} on Fashion 612`;
+      chosenColor &&
+      chosenColor !== 'Standard' &&
+      !displayTitle.toLowerCase().includes(chosenColor.toLowerCase())
+        ? ` (${chosenColor})`
+        : '';
+    const shareTitle = `${displayTitle}${colourNote} — Fashion 612`;
+    const shareText = `Check out ${displayTitle}${colourNote} for ${formatINR(effectivePrice)} on Fashion 612`;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
@@ -452,7 +458,7 @@ export function ProductDetailModal({
         </button>
 
         <span className="text-xs font-medium text-[#5C564E] truncate">
-          {product.category} / {product.name}
+          {product.category} / {displayTitle}
         </span>
 
         {!isPage ? (
@@ -496,7 +502,9 @@ export function ProductDetailModal({
                 {!failedIndices[safeIdx] ? (
                   <img
                     src={currentImg}
-                    alt={`${product.name} photo ${safeIdx + 1}`}
+                    alt={`${displayTitle} photo ${safeIdx + 1}`}
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                     onClick={() => setZoomed((z) => !z)}
                     onError={() =>
@@ -511,7 +519,7 @@ export function ProductDetailModal({
                     <span className="font-display text-2xl text-[#111111]">
                       Fashion 612
                     </span>
-                    <span className="text-xs text-[#5C564E] mt-1">{product.name}</span>
+                    <span className="text-xs text-[#5C564E] mt-1">{displayTitle}</span>
                   </div>
                 )}
 
@@ -596,6 +604,8 @@ export function ProductDetailModal({
                       <img
                         src={imgUrl}
                         alt=""
+                        decoding="async"
+                        loading="lazy"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-contain object-center"
                       />
@@ -632,14 +642,14 @@ export function ProductDetailModal({
                       id="pdp-title"
                       className="text-[17px] sm:font-display sm:text-3xl font-semibold text-[#111111] leading-snug text-balance"
                     >
-                      {product.name}
+                      {displayTitle}
                     </h1>
                   ) : (
                     <h2
                       id="pdp-title"
                       className="text-[17px] sm:font-display sm:text-2xl font-semibold text-[#111111] leading-snug text-balance"
                     >
-                      {product.name}
+                      {displayTitle}
                     </h2>
                   )}
                 </div>

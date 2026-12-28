@@ -55,6 +55,7 @@ export function ProductCard({
               src={cardImageUrl}
               alt={product.name}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover object-top transition-transform duration-500 ease-out group-hover:scale-[1.03]"

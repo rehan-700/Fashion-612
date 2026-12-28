@@ -286,6 +286,75 @@ export function getProductColors(
   return [];
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchReplacementCase(matched: string, replacement: string): string {
+  if (matched === matched.toUpperCase() && matched !== matched.toLowerCase()) {
+    return replacement.toUpperCase();
+  }
+  if (matched === matched.toLowerCase() && matched !== matched.toUpperCase()) {
+    return replacement.toLowerCase();
+  }
+  return replacement;
+}
+
+/**
+ * Replaces a colour option name inside a product title (e.g. "Premium Men's Brown Polo T-Shirt")
+ * with the customer's currently selected colour (e.g. "Black" -> "Premium Men's Black Polo T-Shirt").
+ * Returns product.name unchanged for single-colour items, 'Standard', or titles without a colour word.
+ */
+export function formatColorAwareProductTitle(
+  product: Pick<Product, 'name' | 'color' | 'colors' | 'colorOptions' | 'imageUrl'>,
+  selectedColor?: string
+): string {
+  const baseTitle = (product.name || '').trim();
+  const chosen = (selectedColor || '').trim();
+  if (!baseTitle || !chosen || chosen.toLowerCase() === 'standard') {
+    return product.name;
+  }
+
+  const allColors = getNormalizedColorOptions(product);
+  const candidateNames = new Set<string>();
+  for (const opt of allColors) {
+    const clean = (opt.name || '').trim();
+    if (clean && clean.toLowerCase() !== 'standard') {
+      candidateNames.add(clean);
+    }
+  }
+  const legacyColor = (product.color || '').trim();
+  if (legacyColor && legacyColor.toLowerCase() !== 'standard') {
+    candidateNames.add(legacyColor);
+  }
+
+  // Only swap colour words when the product actually has more than one colour option
+  if (candidateNames.size < 2) {
+    return product.name;
+  }
+
+  // If the title already contains the selected colour as a whole word, keep it as-is
+  const chosenLower = chosen.toLowerCase();
+  const alreadyMatches = new RegExp(`\\b${escapeRegExp(chosen)}\\b`, 'i').test(baseTitle);
+  if (alreadyMatches) {
+    return product.name;
+  }
+
+  // Match longest candidate colour name first (e.g. "Navy Blue" before "Blue")
+  const sortedOthers = Array.from(candidateNames)
+    .filter((c) => c.toLowerCase() !== chosenLower)
+    .sort((a, b) => b.length - a.length);
+
+  for (const other of sortedOthers) {
+    const re = new RegExp(`\\b${escapeRegExp(other)}\\b`, 'i');
+    if (re.test(baseTitle)) {
+      return baseTitle.replace(re, (matched) => matchReplacementCase(matched, chosen));
+    }
+  }
+
+  return product.name;
+}
+
 /**
  * Total available stock for a specific colour across all sizes.
  */

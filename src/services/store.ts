@@ -90,7 +90,7 @@ import { slugifyRoutePart } from '../utils/router';
 // -----------------------------------------------------------------------------
 // Quota Detection & Lightweight Client Cache (Reduces Repeated Large Reads)
 // -----------------------------------------------------------------------------
-const PUBLIC_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh window
+const PUBLIC_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes fresh window (admin writes invalidate immediately)
 const CACHE_KEYS = {
   config: 'f612_cache_store_config_v1',
   texts: 'f612_cache_site_texts_v1',
@@ -167,6 +167,29 @@ function invalidateProductsCache(productId?: string): void {
 function invalidateCategoriesCache(): void {
   categoriesMemoryCache = null;
   clearLocalCache(CACHE_KEYS.categories);
+}
+
+/**
+ * Synchronously reads previously cached public storefront data from localStorage so
+ * returning visitors see products, categories, and config instantly on frame 1
+ * while stale data refreshes quietly in the background.
+ */
+export function readCachedPublicSnapshot(): {
+  config: StorePublicConfig | null;
+  texts: StoreSiteTexts | null;
+  categories: StoreCategory[] | null;
+  products: Product[] | null;
+} {
+  const cfg = storeConfigMemoryCache || readLocalCache<StorePublicConfig>(CACHE_KEYS.config);
+  const txt = siteTextsMemoryCache || readLocalCache<StoreSiteTexts>(CACHE_KEYS.texts);
+  const cats = categoriesMemoryCache || readLocalCache<StoreCategory[]>(CACHE_KEYS.categories);
+  const prods = productsMemoryCache || readLocalCache<Product[]>(CACHE_KEYS.products);
+  return {
+    config: cfg?.data ?? null,
+    texts: txt?.data ?? null,
+    categories: Array.isArray(cats?.data) ? cats.data : null,
+    products: Array.isArray(prods?.data) ? prods.data : null,
+  };
 }
 
 // -----------------------------------------------------------------------------

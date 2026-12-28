@@ -8,9 +8,9 @@
 
 export const MAX_PRODUCT_PHOTOS = 7;
 export const MIN_PRODUCT_PHOTOS = 1;
-export const MAX_SINGLE_IMAGE_CHARS = 440_000;
-/** Safe total budget for all base64 imageUrls in one product document (~820 KB leaving headroom for metadata/variants). */
-export const MAX_TOTAL_PRODUCT_IMAGE_CHARS = 820_000;
+export const MAX_SINGLE_IMAGE_CHARS = 220_000;
+/** Safe total budget for all base64 imageUrls in one product document (~680 KB leaving headroom for metadata/variants). */
+export const MAX_TOTAL_PRODUCT_IMAGE_CHARS = 680_000;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const MAX_SOURCE_FILE_BYTES = 20 * 1024 * 1024; // 20 MB raw input cap
 
@@ -87,17 +87,16 @@ export async function compressProductImage(
     throw new Error('Image optimization is not supported in this browser.');
   }
 
-  // Start with HD resolution & high quality (WebP preserves far sharper detail per KB than JPEG)
+  // Start with crisp mobile-optimized WebP resolution (keeps fabric textures sharp while loading fast on 4G)
   const attempts: Array<{ maxDim: number; quality: number; mime: 'image/webp' | 'image/jpeg' }> = [
-    { maxDim: 1400, quality: 0.92, mime: 'image/webp' },
-    { maxDim: 1280, quality: 0.90, mime: 'image/webp' },
-    { maxDim: 1200, quality: 0.86, mime: 'image/webp' },
-    { maxDim: 1080, quality: 0.82, mime: 'image/webp' },
-    { maxDim: 1080, quality: 0.88, mime: 'image/jpeg' },
-    { maxDim: 960, quality: 0.78, mime: 'image/webp' },
-    { maxDim: 900, quality: 0.82, mime: 'image/jpeg' },
-    { maxDim: 800, quality: 0.76, mime: 'image/webp' },
-    { maxDim: 760, quality: 0.74, mime: 'image/jpeg' },
+    { maxDim: 1080, quality: 0.84, mime: 'image/webp' },
+    { maxDim: 960, quality: 0.80, mime: 'image/webp' },
+    { maxDim: 880, quality: 0.78, mime: 'image/webp' },
+    { maxDim: 820, quality: 0.76, mime: 'image/webp' },
+    { maxDim: 800, quality: 0.80, mime: 'image/jpeg' },
+    { maxDim: 760, quality: 0.74, mime: 'image/webp' },
+    { maxDim: 720, quality: 0.74, mime: 'image/jpeg' },
+    { maxDim: 640, quality: 0.70, mime: 'image/webp' },
     { maxDim: 640, quality: 0.68, mime: 'image/jpeg' },
   ];
 
