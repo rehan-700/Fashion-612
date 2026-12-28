@@ -369,6 +369,8 @@ export async function saveStorePublicConfig(
       maintenanceEnabled: Boolean(config.maintenanceEnabled),
       maintenanceUntil: (config.maintenanceUntil || '').trim().slice(0, 40),
       maintenanceMessage: (config.maintenanceMessage || '').trim().slice(0, 200),
+      cloudinaryCloudName: (config.cloudinaryCloudName || '').trim().slice(0, 64),
+      cloudinaryUploadPreset: (config.cloudinaryUploadPreset || '').trim().slice(0, 80),
       updatedAt: serverTimestamp(),
     });
     storeConfigMemoryCache = null;
@@ -624,6 +626,22 @@ export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
     invalidateCategoriesCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateCategoryImageOnlyAdmin(
+  categoryId: string,
+  imageUrl: string
+): Promise<void> {
+  const path = `categories/${categoryId}`;
+  try {
+    await updateDoc(doc(db, 'categories', categoryId), {
+      imageUrl: imageUrl.trim(),
+      updatedAt: serverTimestamp(),
+    });
+    invalidateCategoriesCache();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1462,6 +1480,33 @@ export async function updateProductDeliveryAdmin(
       deliveryDate: cleanDate,
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Targeted image-only update used by the Cloudinary migration tool so product
+ * prices, stock, colours, sizes, and descriptions are never touched.
+ */
+export async function updateProductImagesOnlyAdmin(
+  productId: string,
+  imageUrl: string,
+  imageUrls: string[]
+): Promise<void> {
+  const path = `products/${productId}`;
+  const cleanPrimary = imageUrl.trim();
+  const cleanList = imageUrls
+    .map((u) => u.trim())
+    .filter(Boolean)
+    .slice(0, 7);
+  try {
+    await updateDoc(doc(db, 'products', productId), {
+      imageUrl: cleanPrimary,
+      imageUrls: cleanList.length > 0 ? cleanList : [cleanPrimary],
+      updatedAt: serverTimestamp(),
+    });
+    invalidateProductsCache(productId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

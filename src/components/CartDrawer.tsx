@@ -37,6 +37,7 @@ import {
   isValidIndianPincode,
   normalizePhoneDigits,
 } from '../utils/commerce';
+import { optimizeCloudinaryUrl } from '../utils/cloudinary';
 import {
   getCartItemKey,
   getVariantAvailableStock,
@@ -690,7 +691,7 @@ export function CartDrawer({
                         className="py-4 flex gap-3.5"
                       >
                         <img
-                          src={item.imageUrl}
+                          src={optimizeCloudinaryUrl(item.imageUrl, { width: 200 })}
                           alt={item.name}
                           referrerPolicy="no-referrer"
                           className="w-20 h-24 object-cover object-top bg-[#F3F1EC] shrink-0"
@@ -1215,7 +1216,7 @@ export function CartDrawer({
                 {activeItems.map((item) => (
                   <li key={getCartItemKey(item)} className="py-2.5 first:pt-0 last:pb-0 flex gap-3">
                     <img
-                      src={item.imageUrl}
+                      src={optimizeCloudinaryUrl(item.imageUrl, { width: 200 })}
                       alt={item.name}
                       referrerPolicy="no-referrer"
                       className="w-14 h-18 object-cover object-top bg-[#F3F1EC] shrink-0"

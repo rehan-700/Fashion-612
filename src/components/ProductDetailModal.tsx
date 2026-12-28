@@ -34,6 +34,7 @@ import {
   parseSizeChartRows,
   resolveLivePartnerContact,
 } from '../utils/commerce';
+import { optimizeCloudinaryUrl } from '../utils/cloudinary';
 import {
   formatColorAwareProductTitle,
   getActiveColorOptions,
@@ -501,7 +502,7 @@ export function ProductDetailModal({
               >
                 {!failedIndices[safeIdx] ? (
                   <img
-                    src={currentImg}
+                    src={optimizeCloudinaryUrl(currentImg, { width: 1080 })}
                     alt={`${displayTitle} photo ${safeIdx + 1}`}
                     decoding="async"
                     fetchPriority="high"
@@ -602,7 +603,7 @@ export function ProductDetailModal({
                       }`}
                     >
                       <img
-                        src={imgUrl}
+                        src={optimizeCloudinaryUrl(imgUrl, { width: 160 })}
                         alt=""
                         decoding="async"
                         loading="lazy"

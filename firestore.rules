@@ -355,7 +355,8 @@ service cloud.firestore {
           'instagramHandle', 'facebookUrl', 'youtubeUrl', 'otherSocialLabel', 'otherSocialUrl',
           'upiId', 'announcement', 'shippingFee', 'freeShippingThreshold',
           'codEnabled', 'onlinePaymentsEnabled', 'hiddenCategories',
-          'maintenanceEnabled', 'maintenanceUntil', 'maintenanceMessage', 'updatedAt'
+          'maintenanceEnabled', 'maintenanceUntil', 'maintenanceMessage',
+          'cloudinaryCloudName', 'cloudinaryUploadPreset', 'updatedAt'
         ])
         && data.whatsappNumber is string && data.whatsappNumber.size() <= 20
         && isValidOptionalString(data, 'partnerOneName', 80)
@@ -380,6 +381,8 @@ service cloud.firestore {
         && (!( 'maintenanceEnabled' in data ) || data.maintenanceEnabled is bool)
         && isValidOptionalString(data, 'maintenanceUntil', 40)
         && isValidOptionalString(data, 'maintenanceMessage', 200)
+        && isValidOptionalString(data, 'cloudinaryCloudName', 64)
+        && isValidOptionalString(data, 'cloudinaryUploadPreset', 80)
         && data.updatedAt is timestamp;
     }
 

@@ -382,6 +382,10 @@ export interface StorePublicConfig {
   maintenanceUntil?: string;
   /** Optional custom message shown during maintenance. */
   maintenanceMessage?: string;
+  /** Non-secret Cloudinary cloud name for fast external image hosting. */
+  cloudinaryCloudName?: string;
+  /** Non-secret Cloudinary UNSIGNED upload preset name (never store API secrets here). */
+  cloudinaryUploadPreset?: string;
   updatedAt?: unknown;
 }
 

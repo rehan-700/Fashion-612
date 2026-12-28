@@ -152,9 +152,18 @@ import {
   setProductStatusAdmin,
   syncPartnerContactOnProducts,
   toggleProductOOSAdmin,
+  updateCategoryImageOnlyAdmin,
   updateOrderAdmin,
   updateProductDeliveryAdmin,
+  updateProductImagesOnlyAdmin,
 } from '../services/store';
+import {
+  isBase64ImageUrl,
+  isValidCloudinaryCloudName,
+  isValidCloudinaryPreset,
+  resolveCloudinaryConfig,
+  uploadImageToCloudinary,
+} from '../utils/cloudinary';
 import {
   buildMaintenanceUntilIso,
   getMaintenanceStatus,
@@ -363,9 +372,19 @@ export function AdminView({
   const [cfgMaintUntil, setCfgMaintUntil] = useState(storeConfig.maintenanceUntil || '');
   const [cfgMaintMsg, setCfgMaintMsg] = useState(storeConfig.maintenanceMessage || '');
   const [savingMaint, setSavingMaint] = useState(false);
+  const [cfgCloudName, setCfgCloudName] = useState(storeConfig.cloudinaryCloudName || '');
+  const [cfgUploadPreset, setCfgUploadPreset] = useState(storeConfig.cloudinaryUploadPreset || '');
+  const [savingCloudinary, setSavingCloudinary] = useState(false);
+  const [migratingImages, setMigratingImages] = useState(false);
+  const [migrationStatus, setMigrationStatus] = useState('');
+  const [migrationError, setMigrationError] = useState('');
   const [cfgError, setCfgError] = useState('');
   const [savingCfg, setSavingCfg] = useState(false);
   const razorpayStatus = getRazorpayGatewayStatus(storeConfig);
+  const activeCloudinary = resolveCloudinaryConfig({
+    cloudinaryCloudName: cfgCloudName || storeConfig.cloudinaryCloudName,
+    cloudinaryUploadPreset: cfgUploadPreset || storeConfig.cloudinaryUploadPreset,
+  });
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteLabel, setInviteLabel] = useState('Partner 2');
@@ -445,7 +464,15 @@ export function AdminView({
     setCatError('');
     try {
       const compressed = await compressProductImage(file, 260_000);
-      setNewCatImage(compressed);
+      const cloudCfg = resolveCloudinaryConfig(storeConfig);
+      if (cloudCfg.configured) {
+        const secureUrl = await uploadImageToCloudinary(compressed, cloudCfg, {
+          folder: 'fashion612/categories',
+        });
+        setNewCatImage(secureUrl);
+      } else {
+        setNewCatImage(compressed);
+      }
     } catch (err) {
       setCatError(formatFriendlyError(err, 'Could not process image.'));
     } finally {
@@ -463,7 +490,13 @@ export function AdminView({
     setCatError('');
     try {
       const compressed = await compressProductImage(file, 260_000);
-      await saveCategoryAdmin(target.name, compressed, 100, target.id);
+      const cloudCfg = resolveCloudinaryConfig(storeConfig);
+      const finalUrl = cloudCfg.configured
+        ? await uploadImageToCloudinary(compressed, cloudCfg, {
+            folder: 'fashion612/categories',
+          })
+        : compressed;
+      await saveCategoryAdmin(target.name, finalUrl, 100, target.id);
       const updated = await fetchPublicCategories();
       setCustomCategories(updated);
       onCategoriesChanged(updated);
@@ -621,6 +654,8 @@ export function AdminView({
     setCfgMaintEnabled(Boolean(storeConfig.maintenanceEnabled));
     setCfgMaintUntil(storeConfig.maintenanceUntil || '');
     setCfgMaintMsg(storeConfig.maintenanceMessage || '');
+    setCfgCloudName(storeConfig.cloudinaryCloudName || '');
+    setCfgUploadPreset(storeConfig.cloudinaryUploadPreset || '');
   }, [storeConfig]);
 
   // Derived KPI metrics (strictly exclude cancelled, returned, failed & refunded orders)
@@ -1059,12 +1094,38 @@ export function AdminView({
     setProdImgError('');
     try {
       const { dataUrls, errors } = await compressGalleryImages(files);
+      const cloudCfg = resolveCloudinaryConfig(storeConfig);
       if (dataUrls.length > 0) {
         const tagColor = activeGalleryColor.trim();
-        setProdGallery((prev) => [
-          ...prev,
-          ...dataUrls.map((url) => ({ color: tagColor, imageUrl: url })),
-        ]);
+        const uploadedUrls: string[] = [];
+        for (let i = 0; i < dataUrls.length; i += 1) {
+          if (cloudCfg.configured) {
+            try {
+              const secureUrl = await uploadImageToCloudinary(dataUrls[i], cloudCfg, {
+                folder: 'fashion612/products',
+              });
+              uploadedUrls.push(secureUrl);
+            } catch (uploadErr) {
+              setProdImgError(
+                uploadErr instanceof Error
+                  ? uploadErr.message
+                  : 'Cloudinary upload failed. Check Settings -> Fast Image Hosting.'
+              );
+              break;
+            }
+          } else {
+            uploadedUrls.push(dataUrls[i]);
+          }
+        }
+        if (uploadedUrls.length > 0) {
+          setProdGallery((prev) => [
+            ...prev,
+            ...uploadedUrls.map((url) => ({ color: tagColor, imageUrl: url })),
+          ]);
+          if (cloudCfg.configured) {
+            showNotice(`Uploaded ${uploadedUrls.length} photo(s) to Cloudinary.`);
+          }
+        }
       }
       if (errors.length > 0) {
         setProdImgError(errors[0]);
@@ -1584,6 +1645,8 @@ export function AdminView({
         maintenanceEnabled: cfgMaintEnabled,
         maintenanceUntil: cfgMaintUntil.trim(),
         maintenanceMessage: cfgMaintMsg.trim(),
+        cloudinaryCloudName: cfgCloudName.trim(),
+        cloudinaryUploadPreset: cfgUploadPreset.trim(),
       };
       await saveStorePublicConfig(updated);
 
@@ -3194,6 +3257,11 @@ export function AdminView({
                               className="hidden"
                             />
                           </div>
+                          <p className={`text-[11px] ${resolveCloudinaryConfig(storeConfig).configured ? 'text-[#2D6A4F]' : 'text-[#8C6D1F]'}`}>
+                            {resolveCloudinaryConfig(storeConfig).configured
+                              ? 'Fast Cloudinary hosting active — photos upload directly and save as tiny links (saves ~95% database quota).'
+                              : 'Tip: Connect free Cloudinary hosting in Settings to stop photos from using database quota.'}
+                          </p>
 
                           {/* Colour Tabs */}
                           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -5466,6 +5534,232 @@ export function AdminView({
                       );
                     })()}
                   </div>
+                </div>
+
+                {/* Fast Image Hosting (Cloudinary) — moves heavy photos out of Firestore */}
+                <div className="bg-white border border-[#C9A24B] p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-2xl text-[#111111]">
+                        Fast Image Hosting (Cloudinary)
+                      </h2>
+                      <p className="text-xs text-[#5C564E] mt-1">
+                        Stores product &amp; category photos on Cloudinary (free plan) and saves only tiny links in Firebase — cuts database read/write usage by ~95% and speeds up mobile loading.
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2.5 py-1 border shrink-0 self-start sm:self-center ${
+                        activeCloudinary.configured
+                          ? 'bg-[#2D6A4F]/10 text-[#2D6A4F] border-[#2D6A4F]/40'
+                          : 'bg-[#FFF9ED] text-[#8C6D1F] border-[#C9A24B]/60'
+                      }`}
+                    >
+                      {activeCloudinary.configured ? 'Connected' : 'Not Connected'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-medium mb-1">
+                        Cloudinary Cloud Name
+                      </label>
+                      <input
+                        type="text"
+                        value={cfgCloudName}
+                        onChange={(e) => setCfgCloudName(e.target.value.trim())}
+                        placeholder="e.g., dxyz12345"
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm bg-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium mb-1">
+                        Unsigned Upload Preset Name
+                      </label>
+                      <input
+                        type="text"
+                        value={cfgUploadPreset}
+                        onChange={(e) => setCfgUploadPreset(e.target.value.trim())}
+                        placeholder="e.g., fashion612_uploads"
+                        className="w-full border border-[#E6E2DA] px-3 py-2 text-sm bg-white font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-[#5C564E]">
+                    Never paste your API Secret here. Only use an <strong>Unsigned</strong> upload preset from Cloudinary → Settings → Upload → Add upload preset.
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={savingCloudinary}
+                      onClick={async () => {
+                        const cleanCloud = cfgCloudName.trim();
+                        const cleanPreset = cfgUploadPreset.trim();
+                        setCfgError('');
+                        if ((cleanCloud || cleanPreset) && (!isValidCloudinaryCloudName(cleanCloud) || !isValidCloudinaryPreset(cleanPreset))) {
+                          setCfgError('Enter both a valid Cloudinary Cloud Name and Unsigned Upload Preset (letters, numbers, hyphens, underscores only).');
+                          return;
+                        }
+                        setSavingCloudinary(true);
+                        try {
+                          const updated: StorePublicConfig = {
+                            ...storeConfig,
+                            cloudinaryCloudName: cleanCloud,
+                            cloudinaryUploadPreset: cleanPreset,
+                          };
+                          await saveStorePublicConfig(updated);
+                          onStoreConfigChanged(updated);
+                          showNotice(
+                            cleanCloud && cleanPreset
+                              ? 'Cloudinary image hosting saved! All new photo uploads will use Cloudinary.'
+                              : 'Cloudinary settings cleared.'
+                          );
+                        } catch (err) {
+                          setCfgError(
+                            formatFriendlyError(err, 'Could not save Cloudinary settings.')
+                          );
+                        } finally {
+                          setSavingCloudinary(false);
+                        }
+                      }}
+                      className="px-5 py-2.5 bg-black text-white text-xs font-semibold hover:bg-[#C9A24B] hover:text-black transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {savingCloudinary ? 'Saving...' : 'Save Image Hosting'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={migratingImages || !resolveCloudinaryConfig({ cloudinaryCloudName: cfgCloudName, cloudinaryUploadPreset: cfgUploadPreset }).configured}
+                      onClick={async () => {
+                        const cloudCfg = resolveCloudinaryConfig({
+                          cloudinaryCloudName: cfgCloudName,
+                          cloudinaryUploadPreset: cfgUploadPreset,
+                        });
+                        if (!cloudCfg.configured) return;
+                        setMigratingImages(true);
+                        setMigrationError('');
+                        setMigrationStatus('Scanning existing photos...');
+                        let migratedCount = 0;
+                        let updatedDocs = 0;
+                        try {
+                          // 1. Migrate category thumbnails saved as base64
+                          for (const cat of customCategories) {
+                            if (cat.imageUrl && isBase64ImageUrl(cat.imageUrl)) {
+                              setMigrationStatus(`Uploading category photo: ${cat.name}...`);
+                              const url = await uploadImageToCloudinary(cat.imageUrl, cloudCfg, {
+                                folder: 'fashion612/categories',
+                              });
+                              await updateCategoryImageOnlyAdmin(cat.id, url);
+                              migratedCount += 1;
+                              updatedDocs += 1;
+                            }
+                          }
+
+                          // 2. Migrate product cover & gallery photos saved as base64
+                          for (let i = 0; i < products.length; i += 1) {
+                            const prod = products[i];
+                            setMigrationStatus(`Checking product ${i + 1}/${products.length}: ${prod.name}...`);
+
+                            const galleryDocs = await fetchProductGallery(prod.id);
+                            let galleryChanged = false;
+                            const nextGallery = [];
+                            for (const g of galleryDocs) {
+                              if (isBase64ImageUrl(g.imageUrl)) {
+                                setMigrationStatus(`Uploading photo for ${prod.name} (${g.color || 'General'})...`);
+                                const url = await uploadImageToCloudinary(g.imageUrl, cloudCfg, {
+                                  folder: 'fashion612/products',
+                                });
+                                nextGallery.push({ id: g.id, color: g.color, imageUrl: url, sortOrder: g.sortOrder });
+                                galleryChanged = true;
+                                migratedCount += 1;
+                              } else {
+                                nextGallery.push({ id: g.id, color: g.color, imageUrl: g.imageUrl, sortOrder: g.sortOrder });
+                              }
+                            }
+                            if (galleryChanged) {
+                              await saveProductGalleryAdmin(prod.id, nextGallery);
+                              updatedDocs += 1;
+                            }
+
+                            const oldPrimary = prod.imageUrl || '';
+                            const oldList = Array.isArray(prod.imageUrls) && prod.imageUrls.length > 0 ? prod.imageUrls : (oldPrimary ? [oldPrimary] : []);
+                            let coverChanged = false;
+                            const nextList: string[] = [];
+                            for (const u of oldList) {
+                              if (isBase64ImageUrl(u)) {
+                                // Reuse uploaded gallery link if it matches to avoid duplicate Cloudinary uploads
+                                const matchIdx = galleryDocs.findIndex((g) => g.imageUrl === u);
+                                if (matchIdx >= 0 && nextGallery[matchIdx]?.imageUrl && !isBase64ImageUrl(nextGallery[matchIdx].imageUrl)) {
+                                  nextList.push(nextGallery[matchIdx].imageUrl);
+                                } else {
+                                  const uploaded = await uploadImageToCloudinary(u, cloudCfg, {
+                                    folder: 'fashion612/products',
+                                  });
+                                  nextList.push(uploaded);
+                                  migratedCount += 1;
+                                }
+                                coverChanged = true;
+                              } else {
+                                nextList.push(u);
+                              }
+                            }
+                            let nextPrimary = oldPrimary;
+                            if (isBase64ImageUrl(oldPrimary)) {
+                              const matchIdx = galleryDocs.findIndex((g) => g.imageUrl === oldPrimary);
+                              if (matchIdx >= 0 && nextGallery[matchIdx]?.imageUrl && !isBase64ImageUrl(nextGallery[matchIdx].imageUrl)) {
+                                nextPrimary = nextGallery[matchIdx].imageUrl;
+                              } else if (nextList[0] && !isBase64ImageUrl(nextList[0])) {
+                                nextPrimary = nextList[0];
+                              } else {
+                                nextPrimary = await uploadImageToCloudinary(oldPrimary, cloudCfg, {
+                                  folder: 'fashion612/products',
+                                });
+                                migratedCount += 1;
+                              }
+                              coverChanged = true;
+                            }
+                            if (coverChanged) {
+                              await updateProductImagesOnlyAdmin(prod.id, nextPrimary, nextList);
+                              updatedDocs += 1;
+                            }
+                          }
+
+                          setMigrationStatus(
+                            migratedCount > 0
+                              ? `Done! Moved ${migratedCount} photo(s) to Cloudinary (${updatedDocs} item(s) updated).`
+                              : 'All existing photos are already fast links — nothing to move!'
+                          );
+                          await loadAll();
+                          onCatalogChanged();
+                        } catch (err) {
+                          setMigrationError(
+                            formatFriendlyError(
+                              err,
+                              'Migration stopped early. If the database quota is temporarily down, try again once quota resets.'
+                            )
+                          );
+                          setMigrationStatus('');
+                        } finally {
+                          setMigratingImages(false);
+                        }
+                      }}
+                      className="px-4 py-2.5 border border-[#111111] bg-[#FAF8F4] text-[#111111] text-xs font-semibold hover:bg-black hover:text-[#DFBE6F] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {migratingImages ? 'Moving Photos...' : 'Move Existing Photos to Cloudinary'}
+                    </button>
+                  </div>
+
+                  {migrationStatus && (
+                    <p className="text-xs font-medium text-[#2D6A4F] bg-[#2D6A4F]/10 border border-[#2D6A4F]/30 px-3 py-2">
+                      {migrationStatus}
+                    </p>
+                  )}
+                  {migrationError && (
+                    <p className="text-xs font-medium text-[#9E2A2B] bg-[#FDF2F2] border border-[#F5C2C2] px-3 py-2">
+                      {migrationError}
+                    </p>
+                  )}
                 </div>
 
                 {/* Public Storefront Config */}

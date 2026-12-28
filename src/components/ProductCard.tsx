@@ -2,6 +2,7 @@ import { Heart, Star } from 'lucide-react';
 import { useState } from 'react';
 import { Product } from '../types';
 import { calculateDiscountPercent, formatINR } from '../utils/commerce';
+import { optimizeCloudinaryUrl } from '../utils/cloudinary';
 import {
   getActiveColorOptions,
   getColorThumbnail,
@@ -36,7 +37,9 @@ export function ProductCard({
   const lowStock = isLowStock(availableStock);
   const activeColors = getActiveColorOptions(product);
   const defaultColor = activeColors[0]?.name || 'Standard';
-  const cardImageUrl = getColorThumbnail(product, defaultColor);
+  const cardImageUrl = optimizeCloudinaryUrl(getColorThumbnail(product, defaultColor), {
+    width: 500,
+  });
   const ratingVal = product.ratingAvg ?? 0;
   const ratingCount = product.ratingCount ?? 0;
   const publicCode = product.productCode || product.sku;

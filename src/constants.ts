@@ -108,6 +108,8 @@ export const DEFAULT_STORE_CONFIG: StorePublicConfig = {
   maintenanceEnabled: false,
   maintenanceUntil: '',
   maintenanceMessage: '',
+  cloudinaryCloudName: '',
+  cloudinaryUploadPreset: '',
 };
 
 export const DEFAULT_SITE_TEXTS: StoreSiteTexts = {
